@@ -1,7 +1,7 @@
-#Aplciatie pentru gestionarea cheltuielilor unui grup
+#Aplicatie pentru gestionarea cheltuielilor unui grup
 
 ##Problema:
-Cand se pleaca undeva intr-un grup mai mare cineva plateste nota, altcinva merge la magazin si cheltuielile trebuie impartite. Andrei are datorie de 5 lei la Marius, Calin trebuie sa ii dea 20 de lei lui Ionut, dar Marius are datorie la Calin. O varianta mai simpla ar fi ca aceste cheltuieli sa fie contorizate si simplificate undeva
+Cand se pleaca undeva intr-un grup mai mare cineva plateste nota, altcineva merge la magazin, iar cheltuielile trebuie impartite. Andrei are datorie de 5 lei la Marius, Calin trebuie sa ii dea 20 de lei lui Ionut, dar Marius are datorie la Calin. O varianta mai simpla ar fi ca aceste cheltuieli sa fie contorizate si simplificate undeva
 
 #Utilizatori:
 Orice grup de persoane care impart unele cheltuieli; Ideala pentru grupuri mari, eventual intr-o vacanta
