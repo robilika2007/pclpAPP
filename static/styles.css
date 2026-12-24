@@ -124,12 +124,28 @@ button, summary { cursor: pointer; }
 .overview { display: grid; grid-template-columns: 1.3fr 1fr; gap: .9rem; }
 .balance-card, .total-card { min-width: 0; padding: 1.2rem 1.35rem; }
 .balance-card {
+  --balance-background: var(--navy);
+  --balance-accent: #d3ddf2;
+  --balance-ring: #3b5279;
+  --balance-glow: #283e6555;
   position: relative;
   overflow: hidden;
   isolation: isolate;
   border-radius: var(--radius);
-  background: var(--navy);
+  background: var(--balance-background);
   color: white;
+}
+.balance-card--debt {
+  --balance-background: #742d36;
+  --balance-accent: #ffd1d5;
+  --balance-ring: #b86b74;
+  --balance-glow: #e58b9555;
+}
+.balance-card--owed {
+  --balance-background: #17513b;
+  --balance-accent: #b9f4d0;
+  --balance-ring: #559c79;
+  --balance-glow: #83cda855;
 }
 .balance-card::after {
   content: "";
@@ -139,11 +155,11 @@ button, summary { cursor: pointer; }
   height: 16rem;
   right: -5rem;
   top: -9rem;
-  border: 1px solid #3b5279;
+  border: 1px solid var(--balance-ring);
   border-radius: 50%;
-  box-shadow: 0 0 0 24px #283e6555, 0 0 0 48px #283e6544, 0 0 0 72px #283e6533;
+  box-shadow: 0 0 0 24px var(--balance-glow), 0 0 0 48px var(--balance-glow), 0 0 0 72px var(--balance-glow);
 }
-.balance-card p { color: #d3ddf2; font-size: .88rem; font-weight: 650; }
+.balance-card p { color: var(--balance-accent); font-size: .88rem; font-weight: 650; }
 .balance-card strong, .total-card strong {
   display: block;
   margin: .35rem 0;
@@ -153,7 +169,7 @@ button, summary { cursor: pointer; }
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
-.balance-card span { color: var(--lime); font-size: .85rem; font-weight: 750; }
+.balance-card span { color: var(--balance-accent); font-size: .85rem; font-weight: 750; }
 .total-card p { font-size: .88rem; font-weight: 650; color: var(--muted); }
 .section-nav { display: flex; flex-wrap: wrap; gap: .55rem 1rem; padding: .9rem 0 .65rem; }
 .section-nav a { display: inline-flex; align-items: center; min-height: 38px; color: var(--muted); font-weight: 650; font-size: .9rem; text-decoration: none; }
