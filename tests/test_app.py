@@ -1,0 +1,72 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from app import app, initialize_app
+from createDB import open_database
+
+
+class AppTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.old_config = app.config.copy()
+        app.config.update(TESTING=True, DATABASE=Path(self.temp.name) / "test.db", SESSION_COOKIE_SECURE=False)
+        initialize_app()
+        self.alice = app.test_client()
+        self.bob = app.test_client()
+        self.addCleanup(self.temp.cleanup)
+        self.addCleanup(app.config.update, self.old_config)
+
+    def post(self, client, path, **data):
+        with client.session_transaction() as session:
+            data["csrf_token"] = session["csrf_token"]
+        return client.post(path, data=data)
+
+    def register(self, client, username):
+        self.assertEqual(client.get("/register").status_code, 200)
+        response = self.post(client, "/register", username=username, password="test-password-123")
+        self.assertEqual(response.status_code, 302)
+        with client.session_transaction() as session:
+            user_id = session["user_id"]
+        self.assertEqual(client.get(response.location).status_code, 200)
+        return user_id
+
+    def test_health_and_authentication(self):
+        self.assertEqual(self.alice.get("/health").get_json(), {"status": "ok"})
+        self.assertEqual(self.alice.get("/").status_code, 302)
+        self.assertEqual(self.alice.post("/register", data={}).status_code, 400)
+        user = self.register(self.alice, "alice")
+        with open_database(app.config["DATABASE"]) as db:
+            stored = db.execute("SELECT password_hash FROM users WHERE id = ?", (user,)).fetchone()[0]
+            self.assertNotEqual(stored, "test-password-123")
+        self.assertEqual(self.post(self.alice, "/logout").status_code, 302)
+        self.alice.get("/login")
+        self.assertEqual(self.post(self.alice, "/login", username="alice", password="incorrect").status_code, 401)
+        self.assertEqual(self.post(self.alice, "/login", username="alice", password="test-password-123").status_code, 302)
+
+    def test_expense_and_repayment(self):
+        alice_id = self.register(self.alice, "alice")
+        bob_id = self.register(self.bob, "bob")
+        self.assertEqual(self.post(self.alice, "/groups", name="Trip").status_code, 302)
+        with open_database(app.config["DATABASE"]) as db:
+            group_id = db.execute("SELECT id FROM groups").fetchone()[0]
+        self.assertEqual(self.bob.get(f"/index.html/id={bob_id}?group={group_id}").status_code, 404)
+        self.assertEqual(self.post(self.alice, f"/groups/{group_id}/members", username="bob").status_code, 302)
+        self.assertEqual(self.alice.get(f"/index.html/id={alice_id}?group={group_id}").status_code, 200)
+        self.assertEqual(self.bob.get(f"/index.html/id={bob_id}?group={group_id}").status_code, 200)
+        expense = dict(name="Dinner", amount="90", payer_id=alice_id, split_mode="exact", submission="a" * 32)
+        expense.update({f"share_{alice_id}": "30", f"share_{bob_id}": "60"})
+        for _ in range(2):
+            self.assertEqual(self.post(self.alice, f"/groups/{group_id}/expenses", **expense).status_code, 302)
+        with open_database(app.config["DATABASE"]) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM expenses").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT SUM(amount) FROM expense_shares").fetchone()[0], 9000)
+        for _ in range(2):
+            self.assertEqual(self.post(self.bob, f"/groups/{group_id}/payments", recipient_id=alice_id, amount=6000).status_code, 302)
+        with open_database(app.config["DATABASE"]) as db:
+            self.assertEqual(db.execute("SELECT amount FROM payments").fetchall()[0][0], 6000)
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM payments").fetchone()[0], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

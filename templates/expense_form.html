@@ -1,0 +1,64 @@
+<section class="panel expense-form" id="add-expense">
+  <h2>Add an expense</h2>
+  {% if expense_error %}
+    <p class="notice error" id="expense-error" role="alert" tabindex="-1" autofocus>{{ expense_error }}</p>
+  {% endif %}
+  {% set selected_payer = expense_form.get('payer_id', g.user.id | string) %}
+  {% set split_mode = expense_form.get('split_mode', 'equal') %}
+  {% set selected_members = expense_form.getlist('participant') if expense_form.get('participants_present') else none %}
+  <form method="post" action="{{ url_for('add_expense', group_id=group.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="submission" value="{{ submission }}">
+    <input type="hidden" name="participants_present" value="1">
+    <label>Expense name
+      <input name="name" maxlength="100" placeholder="e.g. Dinner" value="{{ expense_form.get('name', '') }}" required>
+    </label>
+    <div class="field-grid">
+      <label>Total (RON)
+        <input name="amount" id="expense-amount" inputmode="decimal" maxlength="12"
+          placeholder="0.00" value="{{ expense_form.get('amount', '') }}" required>
+      </label>
+      <label>Paid by
+        <select name="payer_id" required>
+          {% for member in members %}
+            <option value="{{ member.id }}" {% if member.id | string == selected_payer %}selected{% endif %}>
+              {{ member.username }}
+            </option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+    <label>Split method
+      <select name="split_mode" id="split-mode">
+        <option value="equal" {% if split_mode == 'equal' %}selected{% endif %}>Equally</option>
+        <option value="exact" {% if split_mode == 'exact' %}selected{% endif %}>Exact amounts</option>
+      </select>
+    </label>
+    <fieldset id="equal-shares">
+      <legend>Split between</legend>
+      {% for member in members %}
+        <label class="check-row">
+          <input type="checkbox" name="participant" value="{{ member.id }}"
+            {% if selected_members is none or member.id | string in selected_members %}checked{% endif %}>
+          <span>{{ member.username }}</span>
+        </label>
+      {% endfor %}
+    </fieldset>
+    <fieldset id="exact-shares">
+      <legend>Shares (RON)</legend>
+      <p class="field-help">Leave a share blank if that person owes nothing.</p>
+      {% for member in members %}
+        {% set field = 'share_' ~ member.id %}
+        <label class="share-row">{{ member.username }}
+          <input name="{{ field }}" inputmode="decimal" maxlength="12" placeholder="0.00"
+            value="{{ expense_form.get(field, '') }}">
+        </label>
+      {% endfor %}
+      <output id="split-status" aria-live="polite"></output>
+    </fieldset>
+    <label>Description <span class="optional">(optional)</span>
+      <textarea name="description" rows="2" maxlength="500">{{ expense_form.get('description', '') }}</textarea>
+    </label>
+    <button class="button primary wide" type="submit">Save expense</button>
+  </form>
+</section>

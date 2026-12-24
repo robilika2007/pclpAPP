@@ -1,0 +1,10 @@
+**
+!Dockerfile
+!requirements.txt
+!app.py
+!auth_security.py
+!createDB.py
+!templates/
+!templates/**
+!static/
+!static/**
