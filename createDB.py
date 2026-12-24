@@ -20,7 +20,14 @@ CREATE TABLE IF NOT EXISTS auth_limits (
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY,
     username TEXT NOT NULL COLLATE NOCASE UNIQUE,
-    password_hash TEXT NOT NULL
+    password_hash TEXT NOT NULL,
+    email TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL DEFAULT '',
+    full_name TEXT NOT NULL DEFAULT '',
+    display_name TEXT NOT NULL DEFAULT '',
+    iban TEXT NOT NULL DEFAULT '',
+    revolut_username TEXT NOT NULL DEFAULT '',
+    revolut_link TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS groups (
@@ -87,6 +94,25 @@ def create_database(path=DATABASE_PATH):
     connection = open_database(path)
     try:
         connection.executescript(SCHEMA)
+        # Keep databases created by older versions usable without a destructive
+        # reset. SQLite does not support IF NOT EXISTS for ADD COLUMN.
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(users)")}
+        profile_columns = {
+            "email": "TEXT NOT NULL DEFAULT ''",
+            "phone": "TEXT NOT NULL DEFAULT ''",
+            "full_name": "TEXT NOT NULL DEFAULT ''",
+            "display_name": "TEXT NOT NULL DEFAULT ''",
+            "iban": "TEXT NOT NULL DEFAULT ''",
+            "revolut_username": "TEXT NOT NULL DEFAULT ''",
+            "revolut_link": "TEXT NOT NULL DEFAULT ''",
+        }
+        for name, definition in profile_columns.items():
+            if name not in columns:
+                connection.execute(f"ALTER TABLE users ADD COLUMN {name} {definition}")
+        connection.execute(
+            "UPDATE users SET display_name = username WHERE display_name = '' OR display_name IS NULL"
+        )
+        connection.commit()
     finally:
         connection.close()
 

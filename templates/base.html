@@ -17,7 +17,8 @@
         <form class="account" method="post" action="{{ url_for('logout') }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <span class="avatar" aria-hidden="true">{{ g.user.username[0] | upper }}</span>
-          <span class="account-name">{{ g.user.username }}</span>
+          <a class="account-name" href="{{ url_for('profile') }}">{{ g.user.display_name or g.user.username }}</a>
+          <a class="button secondary" href="{{ url_for('profile') }}">Profile</a>
           <button class="button secondary" type="submit">Log out</button>
         </form>
       {% endif %}

@@ -74,7 +74,10 @@ def check_session():
 
     user_id = session.get("user_id")
     if user_id is not None:
-        g.user = db().execute("SELECT id, username FROM users WHERE id = ?", (user_id,)).fetchone()
+        g.user = db().execute(
+            "SELECT id, username, display_name, email, phone, full_name, iban, revolut_username, revolut_link "
+            "FROM users WHERE id = ?", (user_id,)
+        ).fetchone()
         if g.user is not None:
             return None
         session.clear()
@@ -169,7 +172,8 @@ def register():
         try:
             with db() as connection:
                 user_id = connection.execute(
-                    "INSERT INTO users (username, password_hash) VALUES (?, ?)", (username, password_hash),
+                    "INSERT INTO users (username, password_hash, display_name) VALUES (?, ?, ?)",
+                    (username, password_hash, username),
                 ).lastrowid
         except sqlite3.IntegrityError:
             return auth_page("register", username, "That username is already taken.", 409)
@@ -204,6 +208,108 @@ def login():
 def logout():
     session.clear()
     return redirect(url_for("login"))
+
+
+PROFILE_FIELDS = (
+    "email", "phone", "full_name", "display_name", "iban", "revolut_username", "revolut_link",
+)
+
+
+def profile_values(source):
+    return {field: source.get(field, "").strip() for field in PROFILE_FIELDS}
+
+
+PROFILE_LIMITS = {
+    "email": 254, "phone": 40, "full_name": 100, "display_name": 80,
+    "iban": 50, "revolut_username": 60, "revolut_link": 500,
+}
+REVTAG_PATTERN = re.compile(r"@?[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+@app.template_global()
+def revolut_payment_link(username, manual_link):
+    if manual_link:
+        return manual_link
+    if REVTAG_PATTERN.fullmatch(username):
+        return f"https://revolut.me/{username.removeprefix('@')}"
+    return ""
+
+
+def valid_profile_email(email):
+    local, _, domain = email.rpartition("@")
+    atom = r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+"
+    label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+    return (
+        len(local) <= 64
+        and re.fullmatch(rf"{atom}(?:\.{atom})*", local) is not None
+        and re.fullmatch(rf"(?:{label}\.)+[A-Za-z](?:[A-Za-z0-9-]{{0,61}}[A-Za-z0-9])", domain) is not None
+    )
+
+
+def valid_iban(iban):
+    if not re.fullmatch(r"[A-Z]{2}[0-9]{2}[A-Z0-9]{11,30}", iban):
+        return False
+    if iban.startswith("RO") and not re.fullmatch(r"RO[0-9]{2}[A-Z]{4}[A-Z0-9]{16}", iban):
+        return False
+    digits = "".join(str(ord(char) - ord("A") + 10) if char.isalpha() else char
+                     for char in iban[4:] + iban[:4])
+    return int(digits) % 97 == 1
+
+
+def validate_profile(values):
+    errors = {}
+    for field, limit in PROFILE_LIMITS.items():
+        if len(values[field]) > limit:
+            errors[field] = f"Use no more than {limit} characters."
+        elif not values[field].isprintable() and values[field]:
+            errors[field] = "Remove line breaks or other non-printing characters."
+
+    email = values["email"]
+    if email and not valid_profile_email(email):
+        errors.setdefault("email", "Enter an email address like name@example.com.")
+
+    phone = values["phone"]
+    phone_digits = re.sub(r"[ ().-]", "", phone)
+    if phone and not re.fullmatch(r"(?:\+[1-9][0-9]{6,14}|[0-9]{7,15})", phone_digits):
+        errors.setdefault("phone", "Enter a phone number with 7–15 digits, optionally starting with +.")
+
+    if values["full_name"] and not any(char.isalpha() for char in values["full_name"]):
+        errors.setdefault("full_name", "Enter a name that contains letters.")
+
+    iban = values["iban"].replace(" ", "")
+    if values["iban"] and (not iban.isascii() or not valid_iban(iban.upper())):
+        errors.setdefault("iban", "Enter a valid IBAN. Spaces are allowed.")
+
+    username = values["revolut_username"]
+    if username and not REVTAG_PATTERN.fullmatch(username):
+        errors.setdefault("revolut_username", "Use letters, numbers, dots, underscores or hyphens, with an optional @.")
+
+    link = values["revolut_link"]
+    if link and not re.fullmatch(
+        r"https://(?:www\.)?revolut\.(?:com|me)/[^\s/\\?#][^\s\\]*", link, re.ASCII | re.IGNORECASE
+    ):
+        errors.setdefault("revolut_link", "Enter a full HTTPS payment link from revolut.com or revolut.me.")
+    return errors
+
+
+@app.route("/profile", methods=["GET", "POST"])
+def profile():
+    values = {field: g.user[field] for field in PROFILE_FIELDS}
+    if request.method == "POST":
+        values = profile_values(request.form)
+        errors = validate_profile(values)
+        if errors:
+            return render_template("profile.html", profile=values, profile_errors=errors, limits=PROFILE_LIMITS), 422
+        values["display_name"] = values["display_name"] or g.user["username"]
+        values["iban"] = values["iban"].replace(" ", "").upper()
+        with db() as connection:
+            connection.execute(
+                "UPDATE users SET " + ", ".join(f"{field} = ?" for field in PROFILE_FIELDS) + " WHERE id = ?",
+                (*[values[field] for field in PROFILE_FIELDS], g.user["id"]),
+            )
+        flash("Profile updated.")
+        return redirect(url_for("profile"))
+    return render_template("profile.html", profile=values, profile_errors={}, limits=PROFILE_LIMITS)
 
 
 @app.get("/")
@@ -447,7 +553,13 @@ def dashboard_page(user_id, group_id, expense_form=None, expense_error=None):
         return render_template("dashboard.html", groups=groups)
 
     group = group_for_user(group_id)
-    members = members_of(group_id)
+    members = db().execute(
+        """SELECT users.id, users.username, users.display_name, users.email, users.phone,
+                  users.full_name, users.iban, users.revolut_username, users.revolut_link
+           FROM group_members JOIN users ON users.id = group_members.user_id
+           WHERE group_id = ? ORDER BY users.username, users.id""",
+        (group_id,),
+    ).fetchall()
     expenses, shares, payments = group_activity(group_id)
     balances = calculate_balances(members, expenses, shares, payments)
     return render_template(
@@ -455,7 +567,7 @@ def dashboard_page(user_id, group_id, expense_form=None, expense_error=None):
         groups=groups,
         group=group,
         members=members,
-        usernames={member["id"]: member["username"] for member in members},
+        usernames={member["id"]: member["display_name"] or member["username"] for member in members},
         expenses=expenses,
         shares=shares,
         payments=payments,

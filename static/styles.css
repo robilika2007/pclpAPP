@@ -64,7 +64,7 @@ button, summary { cursor: pointer; }
 }
 .account { display: flex; align-items: center; gap: .6rem; min-width: 0; }
 .avatar { width: 34px; height: 34px; border-radius: 50%; background: #e9edfc; color: #29449f; font-weight: 800; }
-.account-name { max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .92rem; font-weight: 650; }
+.account-name { max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: .92rem; font-weight: 650; }
 
 .button {
   display: inline-flex;
@@ -215,6 +215,8 @@ legend { padding-inline: .25rem; font-weight: 750; font-size: .9rem; }
 #split-status { display: block; color: #24469c; font-size: .86rem; }
 .notice { padding: .75rem .85rem; margin-bottom: 1rem; border-radius: 9px; color: #235041; background: #e7f5eb; }
 .error { color: #892c24; background: #fff0ec; }
+input[aria-invalid="true"]:not([type="hidden"]) { border-color: #9a332b; }
+.profile-field-error { display: block; margin: -.55rem 0 .85rem; color: #892c24; font-size: .83rem; }
 
 .activity-row { border-top: 1px solid var(--line); }
 .activity-row summary {
@@ -237,7 +239,16 @@ legend { padding-inline: .25rem; font-weight: 750; font-size: .9rem; }
 .positive { color: #1e654b; }
 .balances h3 { margin: 1rem 0 .55rem; }
 .transfer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .4rem; padding: .65rem 0; border-top: 1px solid var(--line); }
+.transfer form { display: inline-flex; }
 .transfer p span { display: block; color: var(--muted); }
+.payment-dialog { width: min(92vw, 32rem); padding: 0; border: 0; border-radius: var(--radius); background: transparent; }
+.payment-dialog::backdrop { background: #101c3488; }
+.dialog-card { padding: 1.35rem; border: 1px solid var(--line); border-radius: var(--radius); background: white; box-shadow: 0 20px 70px #112c5533; }
+.dialog-card h2 { margin: 0; }
+.contact-list { margin: .75rem 0 0; }
+.contact-list div { display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: .6rem; padding: .55rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.contact-list dt { color: var(--muted); font-weight: 650; }
+.contact-list dd { margin: 0; }
 .payment-history { margin-top: .7rem; }
 .payment-history summary { padding: .55rem 0; font-weight: 700; }
 .members form { border-top: 1px solid var(--line); padding-top: .75rem; }
@@ -267,6 +278,8 @@ legend { padding-inline: .25rem; font-weight: 750; font-size: .9rem; }
 .auth-switch a { font-weight: 700; }
 .single-panel { max-width: 32rem; margin: 3rem auto; padding: 0 1rem; }
 .single-panel p { margin: .85rem 0 1rem; }
+.single-panel h1 { font-size: clamp(1.8rem, 4vw, 2.4rem); }
+.single-panel h2 { margin: 1.25rem 0 .75rem; }
 
 @media (max-width: 900px) {
   .workspace { grid-template-columns: 1fr; gap: 1rem; margin-top: 1rem; }
