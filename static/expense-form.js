@@ -1,8 +1,6 @@
 const splitMode = document.getElementById("split-mode");
-const exactShares = document.getElementById("exact-shares");
-const equalShares = document.getElementById("equal-shares");
+const splitFields = document.querySelectorAll("[data-split-mode]");
 const totalInput = document.getElementById("expense-amount");
-const shareInputs = exactShares.querySelectorAll("input");
 const splitStatus = document.getElementById("split-status");
 
 function readBani(value) {
@@ -13,34 +11,49 @@ function readBani(value) {
 }
 
 function updateSplit() {
-  const isExact = splitMode.value === "exact";
-  exactShares.hidden = !isExact;
-  exactShares.disabled = !isExact;
-  equalShares.hidden = isExact;
-  equalShares.disabled = isExact;
-  if (!isExact) return;
+  const mode = splitMode.value;
+  for (const fieldset of splitFields) {
+    const active = fieldset.dataset.splitMode === mode;
+    fieldset.hidden = !active;
+    fieldset.disabled = !active;
+  }
+  splitStatus.textContent = "";
+  if (mode === "equal") return;
 
-  const total = readBani(totalInput.value);
+  const fieldset = document.querySelector("[data-split-mode]:not([hidden])");
   let assigned = 0;
-  for (const input of shareInputs) {
-    assigned += readBani(input.value.trim() || "0");
+  for (const input of fieldset.querySelectorAll("input")) {
+    const value = input.value.trim() || "0";
+    if (mode === "weighted") {
+      if (!/^\d{1,9}$/.test(value)) return;
+      assigned += Number(value);
+    } else {
+      assigned += readBani(value);
+    }
   }
 
+  if (mode === "weighted") {
+    splitStatus.textContent = `${assigned} total shares.`;
+    return;
+  }
+
+  const total = mode === "percent" ? 10000 : readBani(totalInput.value);
+  const unit = mode === "percent" ? "%" : " RON";
   const difference = total - assigned;
   if (!Number.isFinite(difference) || total <= 0) {
     splitStatus.textContent = "";
   } else if (difference === 0) {
-    splitStatus.textContent = "Shares match the total.";
+    splitStatus.textContent = mode === "percent" ? "Percentages add up to 100%." : "Shares match the total.";
   } else {
     const amount = (Math.abs(difference) / 100).toFixed(2);
     splitStatus.textContent = difference > 0
-      ? `${amount} RON left to assign.`
-      : `Shares exceed the total by ${amount} RON.`;
+      ? `${amount}${unit} left to assign.`
+      : `The split exceeds the total by ${amount}${unit}.`;
   }
 }
 
 splitMode.addEventListener("change", updateSplit);
 totalInput.addEventListener("input", updateSplit);
-exactShares.addEventListener("input", updateSplit);
+for (const fieldset of splitFields) fieldset.addEventListener("input", updateSplit);
 updateSplit();
 document.getElementById("expense-error")?.focus();

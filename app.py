@@ -2,6 +2,7 @@ import os
 import re
 import secrets
 import sqlite3
+from calendar import Calendar
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
@@ -377,6 +378,18 @@ def members_of(group_id):
     ).fetchall()
 
 
+def proportional_shares(amount, weights, total_weight):
+    """Allocate whole bani, giving leftovers to the largest remainders."""
+    portions = [divmod(amount * weight, total_weight) for _, weight in weights]
+    leftover = amount - sum(portion for portion, _ in portions)
+    ranked = sorted(range(len(weights)), key=lambda index: -portions[index][1])
+    rounded_up = set(ranked[:leftover])
+    return [
+        (member_id, portions[index][0] + int(index in rounded_up))
+        for index, (member_id, _) in enumerate(weights)
+    ]
+
+
 @app.post("/groups/<int:group_id>/expenses")
 def add_expense(group_id):
     group_for_user(group_id)
@@ -418,6 +431,27 @@ def add_expense(group_id):
                 (member["id"], read_bani(request.form.get(f"share_{member['id']}", "").strip() or "0"))
                 for member in members
             ]
+        elif split_mode in {"weighted", "percent"}:
+            weights = []
+            for member in members:
+                field = "weight" if split_mode == "weighted" else "percent"
+                raw = request.form.get(f"{field}_{member['id']}", "").strip() or "0"
+                if split_mode == "weighted":
+                    if not re.fullmatch(r"[0-9]{1,9}", raw):
+                        raise ValueError("Enter whole, non-negative share counts (up to nine digits).")
+                    weight = int(raw)
+                else:
+                    try:
+                        weight = read_bani(raw)
+                    except ValueError:
+                        raise ValueError("Enter percentages with up to two decimal places.") from None
+                weights.append((member["id"], weight))
+            total_weight = sum(weight for _, weight in weights)
+            if split_mode == "percent" and total_weight != 10_000:
+                raise ValueError("Percentages must add up to 100%.")
+            if not total_weight:
+                raise ValueError("Give at least one member a positive share count.")
+            shares = proportional_shares(amount, weights, total_weight)
         else:
             raise ValueError("Choose an available split method.")
         if sum(share for _, share in shares) != amount:
@@ -508,17 +542,37 @@ def suggested_transfers(balances):
     return transfers
 
 
+def latest_payment_id(payments, sender):
+    return next((payment["id"] for payment in payments if payment["sender_id"] == sender), 0)
+
+
 @app.post("/groups/<int:group_id>/payments")
 def record_payment(group_id):
     group_for_user(group_id)
     recipient = request.form.get("recipient_id", type=int)
     amount = request.form.get("amount", type=int)
     sender = g.user["id"]
+    partial_form = "paid_amount" in request.form
+    if partial_form:
+        try:
+            amount = read_bani(request.form["paid_amount"])
+        except ValueError:
+            flash("Enter a payment amount in RON with up to two decimal places.")
+            return group_redirect(group_id)
+    if amount is None or amount <= 0:
+        flash("Enter a positive payment amount.")
+        return group_redirect(group_id)
     with db() as connection:
         # Keep the check and insert together if two people submit at once.
         connection.execute("BEGIN IMMEDIATE")
-        balances = calculate_balances(members_of(group_id), *group_activity(group_id))
-        if (sender, recipient, amount) in suggested_transfers(balances):
+        expenses, shares, payments = group_activity(group_id)
+        balances = calculate_balances(members_of(group_id), expenses, shares, payments)
+        due = next((value for payer, payee, value in suggested_transfers(balances)
+                    if payer == sender and payee == recipient), 0)
+        current_form = request.form.get("payment_version", type=int) == latest_payment_id(payments, sender)
+        # Older full-payment forms submit an exact amount in bani.
+        allowed = current_form and amount <= due if partial_form else amount == due
+        if allowed:
             connection.execute(
                 """INSERT INTO payments (group_id, sender_id, recipient_id, amount, payment_date)
                    VALUES (?, ?, ?, ?, ?)""",
@@ -526,7 +580,7 @@ def record_payment(group_id):
             )
             flash("Payment recorded.")
         else:
-            flash("That transfer is no longer due. Check the updated repayments.")
+            flash("Payment not recorded. Check the current repayment amount and try again.")
     return group_redirect(group_id)
 
 
@@ -535,6 +589,56 @@ def dashboard(user_id):
     if user_id != g.user["id"]:
         abort(403)
     return dashboard_page(user_id, request.args.get("group", type=int))
+
+
+def expense_calendar(expenses, shares, user_id, selected_month, current_date):
+    month = current_date.replace(day=1)
+    expanded = False
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}", selected_month):
+        try:
+            month = date.fromisoformat(f"{selected_month}-01")
+            expanded = True
+        except ValueError:
+            pass
+    month_key = month.isoformat()[:7]
+    recent = {
+        date.fromordinal(day): []
+        for day in range(max(1, current_date.toordinal() - 4), current_date.toordinal() + 1)
+    }
+    recent_by_iso = {day.isoformat(): entries for day, entries in recent.items()}
+    by_day = {}
+    daily_net = {}
+    visible_expenses = []
+    for expense in expenses:
+        expense_date = expense["expense_date"]
+        in_month = expense_date.startswith(month_key + "-")
+        if in_month:
+            by_day.setdefault(int(expense_date[-2:]), []).append(expense)
+        if expense_date in recent_by_iso:
+            recent_by_iso[expense_date].append(expense)
+        if in_month or expense_date in recent_by_iso:
+            visible_expenses.append(expense)
+            paid = expense["amount"] if expense["payer_id"] == user_id else 0
+            share = next((entry["amount"] for entry in shares[expense["id"]] if entry["user_id"] == user_id), 0)
+            daily_net[expense_date] = daily_net.get(expense_date, 0) + paid - share
+    previous = month - timedelta(days=1) if month > date.min else None
+    next_month = None
+    if month != date(9999, 12, 1):
+        next_month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
+    return {
+        "label": month.strftime("%B") + f" {month.year}",
+        "month_key": month_key,
+        "weeks": Calendar().monthdayscalendar(month.year, month.month),
+        "by_day": by_day,
+        "recent": recent,
+        "daily_net": daily_net,
+        "today": current_date,
+        "expanded": expanded,
+        "visible_expenses": visible_expenses,
+        "previous": previous.isoformat()[:7] if previous else None,
+        "next": next_month.isoformat()[:7] if next_month else None,
+        "current_day": current_date.day if month == current_date.replace(day=1) else None,
+    }
 
 
 def dashboard_page(user_id, group_id, expense_form=None, expense_error=None):
@@ -573,6 +677,8 @@ def dashboard_page(user_id, group_id, expense_form=None, expense_error=None):
         payments=payments,
         balances=balances,
         transfers=suggested_transfers(balances),
+        payment_version=latest_payment_id(payments, user_id),
+        calendar=expense_calendar(expenses, shares, user_id, request.args.get("month", ""), today()),
         expense_form=expense_form or {},
         expense_error=expense_error,
         submission=secrets.token_hex(16),

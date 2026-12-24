@@ -1,5 +1,5 @@
-<section class="panel expense-form" id="add-expense">
-  <h2>Add an expense</h2>
+<details class="panel expense-form category" id="add-expense" data-collapse="tablet" open>
+  <summary><h2>Add an expense</h2></summary>
   {% if expense_error %}
     <p class="notice error" id="expense-error" role="alert" tabindex="-1" autofocus>{{ expense_error }}</p>
   {% endif %}
@@ -22,7 +22,7 @@
         <select name="payer_id" required>
           {% for member in members %}
             <option value="{{ member.id }}" {% if member.id | string == selected_payer %}selected{% endif %}>
-              {{ member.username }}
+              {{ usernames[member.id] }}
             </option>
           {% endfor %}
         </select>
@@ -32,33 +32,42 @@
       <select name="split_mode" id="split-mode">
         <option value="equal" {% if split_mode == 'equal' %}selected{% endif %}>Equally</option>
         <option value="exact" {% if split_mode == 'exact' %}selected{% endif %}>Exact amounts</option>
+        <option value="weighted" {% if split_mode == 'weighted' %}selected{% endif %}>By shares</option>
+        <option value="percent" {% if split_mode == 'percent' %}selected{% endif %}>By percentages</option>
       </select>
     </label>
-    <fieldset id="equal-shares">
+    <fieldset data-split-mode="equal">
       <legend>Split between</legend>
       {% for member in members %}
         <label class="check-row">
           <input type="checkbox" name="participant" value="{{ member.id }}"
             {% if selected_members is none or member.id | string in selected_members %}checked{% endif %}>
-          <span>{{ member.username }}</span>
+          <span>{{ usernames[member.id] }}</span>
         </label>
       {% endfor %}
     </fieldset>
-    <fieldset id="exact-shares">
-      <legend>Shares (RON)</legend>
-      <p class="field-help">Leave a share blank if that person owes nothing.</p>
-      {% for member in members %}
-        {% set field = 'share_' ~ member.id %}
-        <label class="share-row">{{ member.username }}
-          <input name="{{ field }}" inputmode="decimal" maxlength="12" placeholder="0.00"
-            value="{{ expense_form.get(field, '') }}">
-        </label>
-      {% endfor %}
-      <output id="split-status" aria-live="polite"></output>
-    </fieldset>
+    {% for mode, prefix, legend, help in [
+      ('exact', 'share', 'Shares (RON)', 'Leave a share blank if that person owes nothing.'),
+      ('weighted', 'weight', 'Share counts', 'For example, 1 share and 2 shares split the total into three parts.'),
+      ('percent', 'percent', 'Percentages (%)', 'Enter percentages that add up to 100%.')
+    ] %}
+      <fieldset data-split-mode="{{ mode }}">
+        <legend>{{ legend }}</legend>
+        <p class="field-help">{{ help }}</p>
+        {% for member in members %}
+          {% set field = prefix ~ '_' ~ member.id %}
+          <label class="share-row">{{ usernames[member.id] }}
+            <input name="{{ field }}" inputmode="{{ 'numeric' if mode == 'weighted' else 'decimal' }}"
+              maxlength="{{ 9 if mode == 'weighted' else 12 }}" placeholder="0"
+              value="{{ expense_form.get(field, '') }}">
+          </label>
+        {% endfor %}
+      </fieldset>
+    {% endfor %}
+    <output id="split-status" aria-live="polite"></output>
     <label>Description <span class="optional">(optional)</span>
       <textarea name="description" rows="2" maxlength="500">{{ expense_form.get('description', '') }}</textarea>
     </label>
     <button class="button primary wide" type="submit">Save expense</button>
   </form>
-</section>
+</details>

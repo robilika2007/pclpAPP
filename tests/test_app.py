@@ -2,7 +2,9 @@ import re
 import tempfile
 import unittest
 from contextlib import closing
+from datetime import date
 from pathlib import Path
+from unittest.mock import patch
 
 from app import app, initialize_app
 from createDB import open_database
@@ -40,6 +42,14 @@ class AppTests(unittest.TestCase):
                          rf'<div class="balance-card balance-card--{state}">\s*'
                          rf'<p>Your net balance</p>\s*<strong>{re.escape(amount)}</strong>\s*'
                          rf'<span>{re.escape(label)}</span>')
+
+    def group_with_bob(self):
+        alice_id = self.register(self.alice, "alice")
+        bob_id = self.register(self.bob, "bob")
+        response = self.post(self.alice, "/groups", name="Trip")
+        group_id = int(response.location.split("group=")[1])
+        self.assertEqual(self.post(self.alice, f"/groups/{group_id}/members", username="bob").status_code, 302)
+        return alice_id, bob_id, group_id
 
     def test_health_and_authentication(self):
         self.assertEqual(self.alice.get("/health").get_json(), {"status": "ok"})
@@ -137,6 +147,102 @@ class AppTests(unittest.TestCase):
         with closing(open_database(app.config["DATABASE"])) as db:
             saved = db.execute("SELECT email, display_name FROM users WHERE username = 'alice'").fetchone()
             self.assertEqual(tuple(saved), ("alice@example.com", "alice"))
+
+    def test_partial_repayment_keeps_remainder_and_rejects_repeated_submission(self):
+        alice_id, bob_id, group_id = self.group_with_bob()
+        self.post(self.alice, f"/groups/{group_id}/expenses", name="Dinner", payer_id=alice_id,
+                  amount="50", split_mode="exact", **{f"share_{bob_id}": "50"})
+        path = f"/groups/{group_id}/payments"
+        for invalid in ("0", "50.01", "-1", "5.555"):
+            self.post(self.bob, path, recipient_id=alice_id, paid_amount=invalid, payment_version=0)
+        for _ in range(2):
+            self.assertEqual(self.post(self.bob, path, recipient_id=alice_id, paid_amount="20,00",
+                                       payment_version=0).status_code, 302)
+        self.assert_balance_card(self.bob, bob_id, group_id, "debt", "30.00 RON", "You owe")
+        with closing(open_database(app.config["DATABASE"])) as db:
+            payments = db.execute("SELECT id, amount FROM payments").fetchall()
+            self.assertEqual([payment["amount"] for payment in payments], [2000])
+        self.post(self.bob, path, recipient_id=alice_id, paid_amount="30", payment_version=payments[0]["id"])
+        self.assert_balance_card(self.bob, bob_id, group_id, "settled", "0.00 RON", "Settled up")
+
+    def test_weighted_and_percentage_splits_allocate_every_ban(self):
+        alice_id, bob_id, group_id = self.group_with_bob()
+        path = f"/groups/{group_id}/expenses"
+        for mode, field, first, second in (
+            ("weighted", "weight", "1.5", "2"),
+            ("weighted", "weight", "0", "0"),
+            ("percent", "percent", "25", "74.99"),
+        ):
+            with self.subTest(mode=mode, first=first, second=second):
+                response = self.post(self.alice, path, name="Invalid", payer_id=alice_id, amount="10.01",
+                                     split_mode=mode, **{f"{field}_{alice_id}": first, f"{field}_{bob_id}": second})
+                self.assertEqual(response.status_code, 422)
+        for mode, field, first, second in (
+            ("weighted", "weight", "1", "2"),
+            ("percent", "percent", "33,33", "66.67"),
+        ):
+            response = self.post(self.alice, path, name=mode, payer_id=alice_id, amount="10.01",
+                                 split_mode=mode, **{f"{field}_{alice_id}": first, f"{field}_{bob_id}": second})
+            self.assertEqual(response.status_code, 302)
+        with closing(open_database(app.config["DATABASE"])) as db:
+            rows = db.execute("SELECT amount FROM expense_shares ORDER BY expense_id, user_id").fetchall()
+            self.assertEqual([row["amount"] for row in rows], [334, 667, 334, 667])
+
+    def test_calendar_month_and_owner_member_shortcut(self):
+        alice_id, bob_id, group_id = self.group_with_bob()
+        with patch("app.today", return_value=date(2025, 1, 31)):
+            self.post(self.alice, f"/groups/{group_id}/expenses", name="January dinner", payer_id=alice_id,
+                      description="Calendar detail", amount="50", split_mode="equal")
+        with patch("app.today", return_value=date(2025, 1, 27)):
+            self.post(self.alice, f"/groups/{group_id}/expenses", name="Earlier expense", payer_id=alice_id,
+                      amount="10", split_mode="equal")
+        with patch("app.today", return_value=date(2025, 2, 1)):
+            dashboard = f"/index.html/id={alice_id}?group={group_id}"
+            february = self.alice.get(dashboard).get_data(as_text=True)
+            self.assertIn("February 2025", february)
+            self.assertIn('href="#add-member"', february)
+            self.assertIn('<details class="calendar-month-view">', february)
+            self.assertEqual(re.findall(r'<time datetime="([^"]+)"', february), [
+                "2025-01-28", "2025-01-29", "2025-01-30", "2025-01-31", "2025-02-01",
+            ])
+            self.assertIn('data-open-dialog="calendar-expense-1"', february)
+            self.assertNotIn('data-open-dialog="calendar-expense-2"', february)
+            january = self.alice.get(f"{dashboard}&month=2025-01").get_data(as_text=True)
+            self.assertIn("January 2025", january)
+            self.assertIn('<details class="calendar-month-view" open>', january)
+            self.assertEqual(january.count('data-open-dialog="calendar-expense-1"'), 3)
+            self.assertEqual(january.count('id="day-2025-01-31"'), 1)
+            self.assertEqual(january.count('data-open-dialog="day-2025-01-31"'), 2)
+            self.assertIn('id="day-2025-02-01"', january)
+            self.assertEqual(january.count('id="calendar-expense-1"'), 1)
+            self.assertIn('data-open-dialog="calendar-expense-2"', january)
+            self.assertIn('aria-labelledby="calendar-title-1"', january)
+            self.assertIn("Calendar detail", january)
+            self.assertIn("February 2025", self.alice.get(f"{dashboard}&month=invalid").get_data(as_text=True))
+            bob_page = self.bob.get(f"/index.html/id={bob_id}?group={group_id}").get_data(as_text=True)
+            self.assertNotIn('href="#add-member"', bob_page)
+            self.assertEqual(self.post(self.bob, f"/groups/{group_id}/members", username="alice").status_code, 403)
+            private_group = self.post(self.alice, "/groups", name="Private trip").location
+            isolated = self.alice.get(f"{private_group}&month=2025-01").get_data(as_text=True)
+            self.assertNotIn("January dinner", isolated)
+
+    def test_calendar_shows_each_users_net_expenses_for_the_day(self):
+        alice_id, bob_id, group_id = self.group_with_bob()
+        expenses = f"/groups/{group_id}/expenses"
+        with patch("app.today", return_value=date(2025, 2, 1)):
+            self.post(self.alice, expenses, name="Dinner", payer_id=alice_id, amount="50", split_mode="equal")
+            self.post(self.bob, expenses, name="Taxi", payer_id=bob_id, amount="20", split_mode="equal")
+            self.post(self.bob, f"/groups/{group_id}/payments", recipient_id=alice_id, amount=1500)
+        with patch("app.today", return_value=date(2025, 2, 2)):
+            self.post(self.bob, expenses, name="Tickets", payer_id=bob_id, amount="24", split_mode="equal")
+            alice = self.alice.get(f"/index.html/id={alice_id}?group={group_id}").get_data(as_text=True)
+            bob = self.bob.get(f"/index.html/id={bob_id}?group={group_id}").get_data(as_text=True)
+
+        # Both views show the same expense-only amount, even after repayment.
+        self.assertEqual(alice.count('title="You are owed 15.00 RON from expenses on 2025-02-01"'), 2)
+        self.assertEqual(bob.count('title="You owe 15.00 RON from expenses on 2025-02-01"'), 2)
+        self.assertIn('title="You owe 12.00 RON from expenses on 2025-02-02"', alice)
+        self.assertIn('title="No net expense balance from expenses on 2025-01-31"', alice)
 
 
 if __name__ == "__main__":
