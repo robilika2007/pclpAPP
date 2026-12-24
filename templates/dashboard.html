@@ -46,7 +46,7 @@
 
       <section class="overview" aria-label="Group totals">
         {% set balance = balances[g.user.id] %}
-        <div class="balance-card">
+        <div class="balance-card balance-card--{{ 'owed' if balance > 0 else 'debt' if balance < 0 else 'settled' }}">
           <p>Your net balance</p>
           <strong>{{ (balance | abs) | ron }}</strong>
           <span>{{ "You owe" if balance < 0 else "You are owed" if balance > 0 else "Settled up" }}</span>

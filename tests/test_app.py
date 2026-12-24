@@ -1,3 +1,4 @@
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -31,6 +32,14 @@ class AppTests(unittest.TestCase):
         self.assertEqual(client.get(response.location).status_code, 200)
         return user_id
 
+    def assert_balance_card(self, client, user_id, group_id, state, amount, label):
+        response = client.get(f"/index.html/id={user_id}?group={group_id}")
+        self.assertEqual(response.status_code, 200)
+        self.assertRegex(response.get_data(as_text=True),
+                         rf'<div class="balance-card balance-card--{state}">\s*'
+                         rf'<p>Your net balance</p>\s*<strong>{re.escape(amount)}</strong>\s*'
+                         rf'<span>{re.escape(label)}</span>')
+
     def test_health_and_authentication(self):
         self.assertEqual(self.alice.get("/health").get_json(), {"status": "ok"})
         self.assertEqual(self.alice.get("/").status_code, 302)
@@ -54,6 +63,8 @@ class AppTests(unittest.TestCase):
         self.assertEqual(self.post(self.alice, f"/groups/{group_id}/members", username="bob").status_code, 302)
         self.assertEqual(self.alice.get(f"/index.html/id={alice_id}?group={group_id}").status_code, 200)
         self.assertEqual(self.bob.get(f"/index.html/id={bob_id}?group={group_id}").status_code, 200)
+        self.assert_balance_card(self.alice, alice_id, group_id, "settled", "0.00 RON", "Settled up")
+        self.assert_balance_card(self.bob, bob_id, group_id, "settled", "0.00 RON", "Settled up")
         expense = dict(name="Dinner", amount="90", payer_id=alice_id, split_mode="exact", submission="a" * 32)
         expense.update({f"share_{alice_id}": "30", f"share_{bob_id}": "60"})
         for _ in range(2):
@@ -61,11 +72,15 @@ class AppTests(unittest.TestCase):
         with open_database(app.config["DATABASE"]) as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM expenses").fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT SUM(amount) FROM expense_shares").fetchone()[0], 9000)
+        self.assert_balance_card(self.alice, alice_id, group_id, "owed", "60.00 RON", "You are owed")
+        self.assert_balance_card(self.bob, bob_id, group_id, "debt", "60.00 RON", "You owe")
         for _ in range(2):
             self.assertEqual(self.post(self.bob, f"/groups/{group_id}/payments", recipient_id=alice_id, amount=6000).status_code, 302)
         with open_database(app.config["DATABASE"]) as db:
             self.assertEqual(db.execute("SELECT amount FROM payments").fetchall()[0][0], 6000)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM payments").fetchone()[0], 1)
+        self.assert_balance_card(self.alice, alice_id, group_id, "settled", "0.00 RON", "Settled up")
+        self.assert_balance_card(self.bob, bob_id, group_id, "settled", "0.00 RON", "Settled up")
 
 
 if __name__ == "__main__":
