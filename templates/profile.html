@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block title %}Your profile · Split Ledger{% endblock %}
+{% macro field(name, label, type="text", autocomplete="", placeholder="") %}
+  <div>
+    <label for="profile-{{ name }}">{{ label }}
+      <input id="profile-{{ name }}" type="{{ type }}" name="{{ name }}" maxlength="{{ limits[name] }}"
+        value="{{ profile[name] }}"{% if autocomplete %} autocomplete="{{ autocomplete }}"{% endif %}
+        {% if placeholder %} placeholder="{{ placeholder }}"{% endif %}
+        {% if name in profile_errors %} aria-invalid="true" aria-describedby="error-{{ name }}"{% endif %}>
+    </label>
+    {% if name in profile_errors %}
+      <span class="profile-field-error" id="error-{{ name }}">{{ profile_errors[name] }}</span>
+    {% endif %}
+  </div>
+{% endmacro %}
+{% block main %}
+<main class="single-panel">
+  <section class="panel">
+    <div class="section-heading">
+      <div><h1>Your profile</h1><p class="field-help">Your username remains the login name. The display name is shown to group members.</p></div>
+      <a class="button secondary" href="{{ url_for('home') }}">Back</a>
+    </div>
+    {% if profile_errors %}<p class="notice error" role="alert">Check the highlighted fields before saving.</p>{% endif %}
+    {% for message in get_flashed_messages() %}<p class="notice" role="status">{{ message }}</p>{% endfor %}
+    <form method="post">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <p class="field-help">Login username: <strong>{{ g.user.username }}</strong></p>
+      <div class="field-grid">
+        {{ field("full_name", "Full name", autocomplete="name") }}
+        {{ field("display_name", "Display name (optional)", placeholder=g.user.username) }}
+        {{ field("email", "Email", "email", "email") }}
+        {{ field("phone", "Phone", "tel", "tel", "+40 712 345 678") }}
+      </div>
+      <h2>Payment details</h2>
+      {{ field("iban", "IBAN", autocomplete="off") }}
+      <div class="field-grid">
+        {{ field("revolut_username", "Revtag", placeholder="@username") }}
+        {{ field("revolut_link", "Custom Revolut link (optional)", "url", placeholder="https://revolut.me/username") }}
+      </div>
+      <p class="field-help">Leave the custom link blank to use the payment link generated from your Revtag.</p>
+      <button class="button primary" type="submit">Save profile</button>
+    </form>
+  </section>
+</main>
+{% endblock %}

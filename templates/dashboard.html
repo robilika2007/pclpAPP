@@ -83,7 +83,7 @@
                 <span class="activity-icon" aria-hidden="true">↗</span>
                 <span class="activity-title">
                   <strong>{{ expense.name }}</strong>
-                  <span>{{ expense.expense_date }} · {{ "You paid" if expense.payer_id == g.user.id else "Payer ID: " ~ expense.payer_id }}</span>
+                  <span>{{ expense.expense_date }} · {{ "You paid" if expense.payer_id == g.user.id else "Paid by: " ~ usernames[expense.payer_id] }}</span>
                 </span>
                 <strong class="row-amount">{{ expense.amount | ron }}</strong>
               </summary>
@@ -123,12 +123,36 @@
                 <strong>{{ "you" if recipient == g.user.id else usernames[recipient] }}</strong>
                 <span>{{ amount | ron }}</span></p>
               {% if sender == g.user.id %}
+                {% set recipient_member = members | selectattr("id", "equalto", recipient) | first %}
+                <button class="button secondary payment-info-trigger" type="button"
+                  data-payment-info="payment-info-{{ recipient }}">Payment details</button>
                 <form method="post" action="{{ url_for('record_payment', group_id=group.id) }}">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                   <input type="hidden" name="recipient_id" value="{{ recipient }}">
                   <input type="hidden" name="amount" value="{{ amount }}">
                   <button class="button secondary" type="submit">Mark as paid</button>
                 </form>
+                <dialog class="payment-dialog" id="payment-info-{{ recipient }}">
+                  <div class="dialog-card">
+                    <div class="section-heading">
+                      <h2>{{ recipient_member.display_name or recipient_member.username }}</h2>
+                      <button class="button secondary dialog-close" type="button">Close</button>
+                    </div>
+                    <p class="field-help">Payment information</p>
+                    <dl class="contact-list">
+                      {% if recipient_member.full_name %}<div><dt>Name</dt><dd>{{ recipient_member.full_name }}</dd></div>{% endif %}
+                      {% if recipient_member.email %}<div><dt>Email</dt><dd><a href="mailto:{{ recipient_member.email }}">{{ recipient_member.email }}</a></dd></div>{% endif %}
+                      {% if recipient_member.phone %}<div><dt>Phone</dt><dd><a href="tel:{{ recipient_member.phone }}">{{ recipient_member.phone }}</a></dd></div>{% endif %}
+                      {% if recipient_member.iban %}<div><dt>IBAN</dt><dd>{{ recipient_member.iban }}</dd></div>{% endif %}
+                      {% if recipient_member.revolut_username %}<div><dt>Revolut</dt><dd>{{ recipient_member.revolut_username }}</dd></div>{% endif %}
+                      {% set payment_link = revolut_payment_link(recipient_member.revolut_username, recipient_member.revolut_link) %}
+                      {% if payment_link %}<div><dt>Revolut link</dt><dd><a href="{{ payment_link }}" target="_blank" rel="noopener">Open payment link</a></dd></div>{% endif %}
+                    </dl>
+                    {% if not (recipient_member.full_name or recipient_member.email or recipient_member.phone or recipient_member.iban or recipient_member.revolut_username or recipient_member.revolut_link) %}
+                      <p class="empty-note">This member has not added payment details yet.</p>
+                    {% endif %}
+                  </div>
+                </dialog>
               {% endif %}
             </div>
           {% else %}
@@ -154,7 +178,7 @@
           <h2>Members</h2>
           <ul class="flat-list member-list">
             {% for member in members %}
-              <li><span>{{ member.username }}{{ " (you)" if member.id == g.user.id else "" }}</span>
+              <li><span>{{ member.display_name or member.username }}{{ " (you)" if member.id == g.user.id else "" }}</span>
                 {% if member.id == group.owner_id %}<span class="muted">Owner</span>{% endif %}</li>
             {% endfor %}
           </ul>
@@ -169,6 +193,7 @@
         </div>
       </div>
       <script src="{{ url_for('static', filename='expense-form.js') }}" defer></script>
+      <script src="{{ url_for('static', filename='profile.js') }}" defer></script>
     {% endif %}
   </main>
 </div>
