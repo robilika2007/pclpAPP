@@ -5,8 +5,10 @@
   <h1>Finish shopping</h1>
   <h2>{{ shopping.name }}</h2>
   <form method="post">
+    <button type="submit" hidden>Save expense</button>
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <input type="hidden" name="checkout_version" value="{{ checkout_version }}">
+    {% for item_id in removed %}<input type="hidden" name="removed_item" value="{{ item_id }}">{% endfor %}
     {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
     <label>Paid by <select name="payer_id">
       {% for member in members %}
@@ -14,17 +16,32 @@
       {% endfor %}
     </select></label>
     {% for item in items %}
-      <label>{{ item.name }} — {{ item.username }} (RON)
+      {% if item.id < 0 %}
+        <input type="hidden" name="new_item" value="{{ item.id }}">
+        <label>Item name <input name="name_{{ item.id }}" value="{{ item.name }}" maxlength="100" required></label>
+        <label>Requested by <select name="requester_{{ item.id }}">
+          {% for member in members %}
+            <option value="{{ member.id }}" {% if member.id == item.requester_id %}selected{% endif %}>{{ member.username }}</option>
+          {% endfor %}
+        </select></label>
+      {% endif %}
+      <label>{{ (item.name ~ ' — ' ~ item.username) if item.id > 0 else 'Item price' }} (RON)
         <input name="price_{{ item.id }}" inputmode="decimal" required value="{{ request.form.get('price_' ~ item.id, '') }}">
       </label>
+      <button class="button secondary" type="submit" name="edit_checkout" value="remove:{{ item.id }}"
+        aria-label="Remove {{ item.name or 'new item' }}" formnovalidate>Remove item</button>
       {% set prefix = 'item_' ~ item.id ~ '_' %}
-      {% set mode = request.form.get(prefix ~ 'mode', 'requester') %}
+      {% set requester_active = item.requester_id in active_ids %}
+      {% set mode = request.form.get(prefix ~ 'mode', 'requester' if requester_active else '') %}
       <details class="group-action" data-item-split {% if mode != 'requester' %}open{% endif %}>
         <summary>Split this item</summary>
         <label>Split method
-          <select name="{{ prefix }}mode">
+          <select name="{{ prefix }}mode" required>
+            {% if not requester_active %}<option value="">Requester left — choose a split</option>{% endif %}
             {% for value, label in [('requester', 'Requester only'), ('equal', 'Equally'), ('exact', 'Exact amounts'), ('weighted', 'By shares'), ('percent', 'By percentages')] %}
-              <option value="{{ value }}" {% if mode == value %}selected{% endif %}>{{ label }}</option>
+              {% if requester_active or value != 'requester' %}
+                <option value="{{ value }}" {% if mode == value %}selected{% endif %}>{{ label }}</option>
+              {% endif %}
             {% endfor %}
           </select>
         </label>
@@ -50,6 +67,7 @@
       </details>
     {% endfor %}
     <div class="page-actions">
+      <button class="button secondary" type="submit" name="edit_checkout" value="add" formnovalidate>Add item</button>
       <a class="button secondary" href="{{ url_for('dashboard', user_id=g.user.id, group=shopping.group_id) }}">Cancel</a>
       <button class="button primary">Save expense</button>
     </div>

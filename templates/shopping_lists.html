@@ -42,6 +42,9 @@
       <button class="button primary">Add item</button>
     </form>
   </details>
+  {% if not shopping['items'] %}
+    <a class="button primary" href="{{ url_for('shopping_checkout', group_id=group.id, list_id=shopping.id) }}">Finish shopping</a>
+  {% endif %}
 </section>
 {% else %}
 <p class="empty-note">No open shopping lists.</p>

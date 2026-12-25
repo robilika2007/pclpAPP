@@ -403,7 +403,7 @@ def group_for_user(group_id):
     group = db().execute(
         """SELECT groups.*, (owner_id = user_id OR role = 'admin') AS can_manage FROM groups
            JOIN group_members ON group_members.group_id = groups.id
-           WHERE groups.id = ? AND group_members.user_id = ? AND role != 'left'""",
+           WHERE groups.id = ? AND group_members.user_id = ? AND role IN ('member', 'admin')""",
         (group_id, g.user["id"]),
     ).fetchone()
     if group is None:
@@ -459,7 +459,7 @@ def notifications():
     if "before" in request.args and not sqlite_id(before):
         abort(404)
     rows = connection.execute(
-        """SELECT n.*, g.name AS group_name, (m.role != 'left') AS can_open_group
+        """SELECT n.*, g.name AS group_name, (m.role IN ('member', 'admin')) AS can_open_group
            FROM notifications n
            JOIN groups g ON g.id = n.group_id
            LEFT JOIN group_members m ON m.group_id = n.group_id AND m.user_id = n.user_id
@@ -496,7 +496,7 @@ def open_notification(notification_id):
     with db() as connection:
         connection.execute("BEGIN IMMEDIATE")
         notice = connection.execute(
-            """SELECT n.group_id, n.kind, (m.role != 'left') AS can_open_group FROM notifications n
+            """SELECT n.group_id, n.kind, (m.role IN ('member', 'admin')) AS can_open_group FROM notifications n
                LEFT JOIN group_members m ON m.group_id = n.group_id AND m.user_id = n.user_id
                WHERE n.id = ? AND n.user_id = ?""", (notification_id, g.user["id"]),
         ).fetchone()
@@ -594,8 +594,9 @@ def activate_member(group_id, user_id, *, joined):
     connection = db()
     added = connection.execute(
         """INSERT INTO group_members(group_id, user_id) VALUES (?, ?)
-           ON CONFLICT(group_id, user_id) DO UPDATE SET role = 'member' WHERE role = 'left'""",
-        (group_id, user_id),
+           ON CONFLICT(group_id, user_id) DO UPDATE SET role = 'member'
+           WHERE role = 'left' OR (role = 'removed' AND NOT ?)""",
+        (group_id, user_id, joined),
     ).rowcount
     if added:
         if joined:
@@ -617,7 +618,7 @@ def promote_member(group_id, user_id):
         if not group["can_manage"]:
             abort(403)
         if not 1 <= user_id <= 2**63 - 1 or not connection.execute(
-            "UPDATE group_members SET role = 'admin' WHERE group_id = ? AND user_id = ? AND role != 'left'",
+            "UPDATE group_members SET role = 'admin' WHERE group_id = ? AND user_id = ? AND role IN ('member', 'admin')",
             (group_id, user_id),
         ).rowcount:
             abort(404)
@@ -634,22 +635,11 @@ def leave_group(group_id):
     user_id = g.user["id"]
     with db() as connection:
         group = group_for_user(group_id)
-        balances = calculate_balances(members_of(group_id), *group_activity(group_id))
-        if balances[user_id]:
-            flash("Settle your balance before leaving this group.")
-            return group_redirect(group_id)
-        if connection.execute(
-            """SELECT 1 FROM shopping_items JOIN shopping_lists ON list_id = shopping_lists.id
-               WHERE group_id = ? AND requester_id = ? AND expense_id IS NULL LIMIT 1""",
-            (group_id, user_id),
-        ).fetchone():
-            flash("Check out your outstanding shopping items before leaving.")
-            return group_redirect(group_id)
         connection.execute("UPDATE group_members SET role = 'left', sort_order = NULL WHERE group_id = ? AND user_id = ?",
                            (group_id, user_id))
         if group["owner_id"] == user_id:
             successor = connection.execute(
-                """SELECT user_id FROM group_members WHERE group_id = ? AND role != 'left'
+                """SELECT user_id FROM group_members WHERE group_id = ? AND role IN ('member', 'admin')
                    ORDER BY (role = 'admin') DESC, user_id LIMIT 1""", (group_id,),
             ).fetchone()
             if successor:
@@ -660,6 +650,26 @@ def leave_group(group_id):
     return redirect(url_for("home"))
 
 
+@app.post("/groups/<int:group_id>/members/<int:user_id>/remove")
+def remove_member(group_id, user_id):
+    with db() as connection:
+        group = group_for_user(group_id)
+        if not group["can_manage"] or user_id in (group["owner_id"], g.user["id"]):
+            abort(403)
+        if not sqlite_id(user_id):
+            abort(404)
+        removed = connection.execute(
+            """UPDATE group_members SET role = 'removed', sort_order = NULL
+               WHERE group_id = ? AND user_id = ? AND role IN ('member', 'admin')""", (group_id, user_id),
+        ).rowcount
+        if not removed:
+            abort(404)
+        name = connection.execute("SELECT display_name, username FROM users WHERE id = ?", (user_id,)).fetchone()
+        notify(connection, group_id, (user_id,), "member", f"{actor_name()} removed you from the group.")
+    flash(f"{name['display_name'] or name['username']} removed from the group.")
+    return group_redirect(group_id, "members")
+
+
 @app.post("/groups/order")
 def save_group_order():
     user_id = g.user["id"]
@@ -667,7 +677,7 @@ def save_group_order():
     with db() as connection:
         connection.execute("BEGIN IMMEDIATE")
         allowed = {str(row["group_id"]): row["group_id"] for row in connection.execute(
-            "SELECT group_id FROM group_members WHERE user_id = ? AND role != 'left'", (user_id,),
+            "SELECT group_id FROM group_members WHERE user_id = ? AND role IN ('member', 'admin')", (user_id,),
         )}
         if len(submitted) != len(allowed) or set(submitted) != set(allowed):
             flash("Your groups have changed. Reopen Edit groups and try again.")
@@ -690,7 +700,12 @@ def invited_group(token):
         group_id = invite_serializer().loads(token, max_age=7 * 24 * 3600)
     except BadSignature:
         abort(404)
-    group = db().execute("SELECT id, name, theme FROM groups WHERE id = ? AND EXISTS (SELECT 1 FROM group_members WHERE group_id = groups.id AND role != 'left')", (group_id,)).fetchone()
+    group = db().execute(
+        """SELECT id, name, theme FROM groups WHERE id = ?
+           AND EXISTS (SELECT 1 FROM group_members WHERE group_id = groups.id AND role IN ('member', 'admin'))
+           AND NOT EXISTS (SELECT 1 FROM group_members WHERE group_id = groups.id AND user_id = ? AND role = 'removed')""",
+        (group_id, g.user["id"] if g.get("user") is not None else None),
+    ).fetchone()
     if group is None:
         abort(404)
     return group
@@ -724,7 +739,7 @@ def members_of(group_id):
     return db().execute(
         """SELECT users.id, users.username FROM group_members
            JOIN users ON users.id = group_members.user_id
-           WHERE group_id = ? AND role != 'left' ORDER BY users.username, users.id""",
+           WHERE group_id = ? AND role IN ('member', 'admin') ORDER BY users.username, users.id""",
         (group_id,),
     ).fetchall()
 
@@ -869,7 +884,12 @@ def create_shopping_list(group_id):
         flash("Enter a list name of up to 100 characters.")
     else:
         with db() as connection:
-            connection.execute("INSERT INTO shopping_lists(group_id, name) VALUES (?, ?)", (group_id, name))
+            connection.execute(
+                """INSERT INTO shopping_lists(id, group_id, name)
+                   SELECT max(COALESCE(MAX(id), 0), COALESCE((
+                       SELECT CAST(value AS INTEGER) FROM app_settings WHERE name = 'retired_shopping_list_id'
+                   ), 0)) + 1, ?, ? FROM shopping_lists""", (group_id, name),
+            )
     return group_redirect(group_id, "shopping")
 
 
@@ -899,6 +919,18 @@ def add_shopping_item(group_id, list_id):
     return group_redirect(group_id, "shopping")
 
 
+def delete_shopping_list(connection, list_id):
+    # Do not let a stale checkout URL target a different list after deletion.
+    connection.execute(
+        """INSERT INTO app_settings VALUES ('retired_shopping_list_id', ?)
+           ON CONFLICT(name) DO UPDATE SET value = excluded.value
+           WHERE CAST(excluded.value AS INTEGER) > CAST(app_settings.value AS INTEGER)""", (list_id,),
+    )
+    connection.execute("UPDATE expense_deletions SET shopping_list_id = NULL WHERE shopping_list_id = ?", (list_id,))
+    connection.execute("DELETE FROM shopping_items WHERE list_id = ?", (list_id,))
+    connection.execute("DELETE FROM shopping_lists WHERE id = ?", (list_id,))
+
+
 @app.route("/groups/<int:group_id>/shopping/<int:list_id>/checkout", methods=["GET", "POST"])
 def shopping_checkout(group_id, list_id):
     group = group_for_user(group_id)
@@ -909,40 +941,69 @@ def shopping_checkout(group_id, list_id):
         if shopping["expense_id"] is not None:
             flash("This shopping list has already been checked out.")
             return group_redirect(group_id, "shopping")
-        items = connection.execute(
+        saved_items = connection.execute(
             """SELECT i.*, u.username FROM shopping_items i JOIN users u ON u.id = i.requester_id
                WHERE i.list_id = ? ORDER BY i.id""", (list_id,)
         ).fetchall()
-        if not items:
-            flash("Add an item before finishing shopping.")
-            return group_redirect(group_id, "shopping")
         checkout_version = connection.execute(
             "SELECT COALESCE(MAX(expense_id), 0) FROM expense_deletions WHERE shopping_list_id = ?", (list_id,),
         ).fetchone()[0]
         members = members_of(group_id)
+        names = {member["id"]: member["username"] for member in members}
+        form = request.form
+        removed = set(form.getlist("removed_item"))
+        extra_ids = list(dict.fromkeys(form.getlist("new_item", type=int)))
+        if len(extra_ids) > 100 or any(not -99999 <= item_id < 0 for item_id in extra_ids):
+            abort(400)
+        action = form.get("edit_checkout", "")
+        if action == "add" and len(extra_ids) < 100:
+            extra_ids.append(min(extra_ids, default=0) - 1)
+        elif action.startswith("remove:"):
+            item_id = action.removeprefix("remove:")
+            if not re.fullmatch(r"-?[0-9]{1,19}", item_id):
+                abort(400)
+            item_id = int(item_id)
+            if item_id in extra_ids:
+                extra_ids.remove(item_id)
+            elif any(item["id"] == item_id for item in saved_items):
+                removed.add(str(item_id))
+        removed &= {str(item["id"]) for item in saved_items}
+        items = [item for item in saved_items if str(item["id"]) not in removed]
+        items.extend({
+            "id": item_id,
+            "name": form.get(f"name_{item_id}", "").strip(),
+            "requester_id": form.get(f"requester_{item_id}", g.user["id"], type=int),
+        } for item_id in extra_ids)
         error = None
         if request.method == "POST":
-            if request.form.get("checkout_version", "0") != str(checkout_version):
+            if form.get("checkout_version", "0") != str(checkout_version):
                 flash("This shopping list was reopened. Review the items and enter the prices again.")
                 return group_redirect(group_id, "shopping")
-            payer = request.form.get("payer_id", type=int)
+        if request.method == "POST" and not action:
+            payer = form.get("payer_id", type=int)
             shares = {}
             lines = []
-            names = {member["id"]: member["username"] for member in members}
             try:
-                if payer not in {member["id"] for member in members}:
+                if payer not in names:
                     raise ValueError("Choose a payer from this group.")
+                if not items:
+                    raise ValueError("Add at least one purchased item.")
                 for item in items:
-                    price = read_bani(request.form.get(f"price_{item['id']}", ""))
+                    requester = item["requester_id"]
+                    if item["id"] < 0 and (requester not in names or not 1 <= len(item["name"]) <= 100):
+                        raise ValueError("Enter a name of up to 100 characters and choose a requester for each new item.")
+                    price = read_bani(form.get(f"price_{item['id']}", ""))
                     if not price:
                         raise ValueError("Enter a positive price for each item.")
-                    line = f"{item['name']} — {item['username']}: {format_ron(price)}"
+                    line = f"{item['name']} — {names.get(requester) or item['username']}: {format_ron(price)}"
                     prefix = f"item_{item['id']}_"
-                    mode = request.form.get(prefix + "mode", "requester")
-                    portions = [(item["requester_id"], price)]
+                    mode = form.get(prefix + "mode", "requester")
+                    portions = [(requester, price)]
+                    if mode == "requester" and requester not in names:
+                        raise ValueError(f"{item['name']}: The requester left the group. Choose another split or remove the item.")
                     if mode != "requester":
                         try:
-                            portions = calculate_shares(price, members, mode, request.form, prefix)
+                            portions = calculate_shares(price, members, mode, form, prefix)
                         except ValueError as exc:
                             raise ValueError(f"{item['name']}: {exc}") from exc
                         breakdown = ", ".join(f"{names[uid]} {format_ron(part)}" for uid, part in portions if part)
@@ -953,13 +1014,14 @@ def shopping_checkout(group_id, list_id):
             except ValueError as exc:
                 error = str(exc)
             else:
-                expense = save_expense(connection, group_id, payer, sum(shares.values()), shopping["name"],
-                                       "\n".join(lines), shares.items())
-                connection.execute("UPDATE shopping_lists SET expense_id = ? WHERE id = ?", (expense, list_id))
+                save_expense(connection, group_id, payer, sum(shares.values()), shopping["name"],
+                             "\n".join(lines), shares.items())
+                delete_shopping_list(connection, list_id)
                 flash("Shopping expense saved.")
                 return group_redirect(group_id)
         return render_template("shopping_checkout.html", group=group, shopping=shopping, items=items, members=members,
-                               checkout_version=checkout_version, error=error), 422 if error else 200
+                               checkout_version=checkout_version, removed=sorted(removed),
+                               active_ids=names.keys(), error=error), 422 if error else 200
 
 
 def group_activity(group_id):
@@ -1071,6 +1133,15 @@ def record_payment(group_id):
     recipient = request.form.get("recipient_id", type=int)
     amount = request.form.get("amount", type=int)
     sender = g.user["id"]
+    received = "former_sender_id" in request.form
+    if received:
+        sender = request.form.get("former_sender_id", type=int)
+        recipient = g.user["id"]
+        if not sqlite_id(sender) or not db().execute(
+            "SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ? AND role IN ('left', 'removed')",
+            (group_id, sender),
+        ).fetchone():
+            abort(404)
     partial_form = "paid_amount" in request.form
     if partial_form:
         try:
@@ -1090,7 +1161,7 @@ def record_payment(group_id):
         submitted_version = request.form.get("payment_version")
         # Older exact-payment forms had no version. After a reversal, require a
         # fresh form so a cached submission can't silently recreate the payment.
-        if not partial_form and submitted_version is None and ":" not in version:
+        if not received and not partial_form and submitted_version is None and ":" not in version:
             submitted_version = version
         allowed = submitted_version == version and (amount <= due if partial_form else amount == due)
         if allowed:
@@ -1099,12 +1170,13 @@ def record_payment(group_id):
                    VALUES (?, ?, ?, ?, ?)""",
                 (group_id, sender, recipient, amount, today().isoformat()),
             )
-            notify(connection, group_id, (recipient,), "payment",
-                   f"{actor_name()} recorded a payment of {format_ron(amount)} to you.")
+            if not received:
+                notify(connection, group_id, (recipient,), "payment",
+                       f"{actor_name()} recorded a payment of {format_ron(amount)} to you.")
             flash("Payment recorded.")
         else:
             flash("Payment not recorded. Check the current repayment amount and try again.")
-    if allowed:
+    if allowed and not received:
         deliver(db(), recipient, "payment", app.logger)
     return group_redirect(group_id)
 
@@ -1144,23 +1216,15 @@ def delete_expense(group_id, expense_id):
             flash("This expense can’t be deleted until the affected former members rejoin the group.")
             return group_redirect(group_id)
 
-        shopping_list = expense["shopping_list_id"]
-        if shopping_list is not None:
-            requesters = {row["requester_id"] for row in connection.execute(
-                "SELECT requester_id FROM shopping_items WHERE list_id = ?", (shopping_list,),
-            )}
-            if requesters - active:
-                flash("This shopping expense can’t be deleted until its former requesters rejoin the group.")
-                return group_redirect(group_id)
-            connection.execute("UPDATE shopping_lists SET expense_id = NULL WHERE id = ?", (shopping_list,))
+        if expense["shopping_list_id"] is not None:
+            delete_shopping_list(connection, expense["shopping_list_id"])
 
         connection.execute("INSERT INTO expense_deletions VALUES (?, ?, ?, ?)",
-                           (expense_id, g.user["id"], int(time.time()), shopping_list))
+                           (expense_id, g.user["id"], int(time.time()), None))
         notify(connection, group_id, affected & active, "expense_deleted",
                f"{actor_name()} deleted “{expense['name']}” ({format_ron(expense['amount'])}).")
-    flash("Expense deleted. The shopping list is open again." if shopping_list is not None else "Expense deleted.",
-          "correction")
-    return group_redirect(group_id, "shopping" if shopping_list is not None else "activity")
+    flash("Expense deleted.", "correction")
+    return group_redirect(group_id, "activity")
 
 
 @app.post("/groups/<int:group_id>/payments/<int:payment_id>/revert")
@@ -1253,7 +1317,7 @@ def dashboard_page(user_id, group_id, expense_form=None, expense_error=None):
                   (owner_id = user_id OR role = 'admin') AS can_manage
            FROM groups
            JOIN group_members ON group_members.group_id = groups.id
-           WHERE group_members.user_id = ? AND role != 'left'
+           WHERE group_members.user_id = ? AND role IN ('member', 'admin')
            ORDER BY sort_order IS NULL, sort_order, groups.id DESC""",
         (user_id,),
     ).fetchall()
@@ -1273,13 +1337,18 @@ def dashboard_page(user_id, group_id, expense_form=None, expense_error=None):
     ).fetchall()
     expenses, shares, payments = group_activity(group_id)
     balances = calculate_balances(members, expenses, shares, payments)
+    active_members = [member for member in members if member["role"] in ("member", "admin")]
+    former_members = {member["id"] for member in members if member["role"] in ("left", "removed")}
     return render_template(
         "dashboard.html",
         groups=groups,
         group_themes=GROUP_THEMES,
         shopping_lists=open_shopping_lists(group_id),
         group=group,
-        members=[member for member in members if member["role"] != "left"],
+        members=active_members,
+        balance_members=[member for member in members if member["id"] not in former_members or balances[member["id"]]],
+        former_members=former_members,
+        member_details={member["id"]: member for member in members},
         usernames={member["id"]: member["display_name"] or member["username"] for member in members},
         expenses=expenses,
         shares=shares,
@@ -1287,6 +1356,8 @@ def dashboard_page(user_id, group_id, expense_form=None, expense_error=None):
         balances=balances,
         transfers=suggested_transfers(balances),
         payment_version=payment_version(payments, user_id),
+        former_payment_versions={member_id: payment_version(payments, member_id)
+                                 for member_id in former_members if balances[member_id] < 0},
         calendar=expense_calendar(expenses, shares, user_id, request.args.get("month", ""), today()),
         expense_form=expense_form or {},
         expense_error=expense_error,

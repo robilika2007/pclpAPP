@@ -95,6 +95,58 @@ class AppTests(unittest.TestCase):
             page = client.get(f"/index.html/id={user}").get_data(as_text=True)
             self.assertLess(page.index(f"?group={first}"), page.index(f"?group={second}"))
 
+    def test_owner_can_leave_with_credit_and_pending_shopping(self):
+        alice, bob, group = self.group_with_bob()
+        base = f"/groups/{group}"
+        self.post(self.alice, base + "/expenses", name="Train", payer_id=alice, amount="12", split_mode="equal")
+        self.post(self.alice, base + "/shopping", name="Groceries")
+        self.post(self.alice, base + "/shopping/1/items", name="Milk", requester_id=alice)
+        self.assertEqual(self.post(self.alice, base + "/leave").location, "/index.html")
+        self.assertNotIn(b"Trip", self.alice.get(f"/index.html/id={alice}").data)
+        self.assertEqual(self.alice.get(f"/index.html/id={alice}?group={group}").status_code, 404)
+        self.assertEqual(self.alice.get(base + "/shopping/1/checkout").status_code, 404)
+        dashboard = f"/index.html/id={bob}?group={group}"
+        page = self.bob.get(dashboard)
+        self.assertIn(b"alice (former member)", page.data)
+        self.assertIn(b"Payment details", page.data)
+        self.assertEqual(self.bob.get(base + "/invite").status_code, 200)
+        self.assert_balance_card(self.bob, bob, group, "debt", "6.00 RON", "You owe")
+        result = self.post(self.bob, base + "/shopping/1/checkout", payer_id=bob, price_1="2")
+        self.assertEqual(result.status_code, 422)
+        self.assertIn(b"The requester left the group", result.data)
+        self.post(self.bob, base + "/payments", recipient_id=alice, amount=600)
+        self.assert_balance_card(self.bob, bob, group, "settled", "0.00 RON", "Settled up")
+        self.assertNotIn(b"alice (former member)", self.bob.get(dashboard).data)
+
+    def test_admin_removal_retains_debt_and_blocks_access_until_readded(self):
+        alice, bob, group = self.group_with_bob()
+        charlie = app.test_client()
+        admin = self.register(charlie, "charlie")
+        base = f"/groups/{group}"
+        self.post(self.alice, base + "/members", username="charlie")
+        self.post(self.alice, base + f"/members/{admin}/admin")
+        invite = re.search(r'value="http://localhost(/invite/[^"]+)"',
+                           self.alice.get(base + "/invite").get_data(as_text=True))[1]
+        self.post(self.alice, base + "/expenses", name="Dinner", payer_id=alice, amount="10",
+                  split_mode="exact", **{f"share_{bob}": "10"})
+        remove = base + f"/members/{bob}/remove"
+        self.assertEqual(self.post(self.bob, base + f"/members/{admin}/remove").status_code, 403)
+        self.assertEqual(self.post(charlie, base + f"/members/{alice}/remove").status_code, 403)
+        self.assertEqual(charlie.post(remove).status_code, 400)
+        self.assertEqual(self.post(charlie, remove).status_code, 302)
+        self.assertEqual(self.post(charlie, remove).status_code, 404)
+        self.assertEqual(self.post(self.bob, invite).status_code, 404)
+        self.assertNotIn(b"Trip", self.bob.get(f"/index.html/id={bob}").data)
+        self.assertEqual(self.post(self.bob, base + "/payments", recipient_id=alice, amount=1000).status_code, 404)
+        self.assert_balance_card(self.alice, alice, group, "owed", "10.00 RON", "You are owed")
+        page = self.alice.get(f"/index.html/id={alice}?group={group}")
+        self.assertIn(b"Mark as received", page.data)
+        for _ in range(2):
+            self.post(self.alice, base + "/payments", former_sender_id=bob, paid_amount="4", payment_version=0)
+        self.assert_balance_card(self.alice, alice, group, "owed", "6.00 RON", "You are owed")
+        self.post(charlie, base + "/members", username="bob")
+        self.assert_balance_card(self.bob, bob, group, "debt", "6.00 RON", "You owe")
+
     def group_with_bob(self):
         alice_id = self.register(self.alice, "alice")
         bob_id = self.register(self.bob, "bob")
@@ -312,8 +364,8 @@ class AppTests(unittest.TestCase):
         prices = dict(payer_id=alice, price_1="2.01", price_2="3.99")
         self.assertEqual(self.post(self.alice, checkout, **prices).status_code, 422)
         prices["price_3"] = "0.99"
-        for _ in range(2):
-            self.assertEqual(self.post(self.alice, checkout, **prices).status_code, 302)
+        self.assertEqual(self.post(self.alice, checkout, **prices).status_code, 302)
+        self.assertEqual(self.post(self.alice, checkout, **prices).status_code, 404)
         self.assert_balance_card(self.alice, alice, group, "owed", "3.00 RON", "You are owed")
         with closing(open_database(app.config["DATABASE"])) as connection:
             expenses = connection.execute("SELECT amount, description FROM expenses").fetchall()
@@ -321,17 +373,65 @@ class AppTests(unittest.TestCase):
             self.assertEqual(expenses[0]["amount"], 699)
             self.assertEqual(expenses[0]["description"].splitlines(),
                              ["Milk — bob: 2.01 RON", "Bread — alice: 3.99 RON", "Apples — bob: 0.99 RON"])
+            for table in ("shopping_lists", "shopping_items"):
+                self.assertEqual(connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0)
         page = self.bob.get(f"/index.html/id={bob}?group={group}").get_data(as_text=True)
         self.assertNotIn("Finish shopping", page)
         self.assertEqual(self.bob.get("/notifications").data.count(b"alice added \xe2\x80\x9cGroceries"), 1)
         self.post(self.alice, f"/groups/{group}/expenses/1/delete")
         self.assert_balance_card(self.bob, bob, group, "settled", "0.00 RON", "Settled up")
-        self.assertIn(b"Finish shopping", self.bob.get(f"/index.html/id={bob}?group={group}").data)
-        self.post(self.alice, checkout, **prices)  # Cannot replay the old checkout after reopening.
-        self.assert_balance_card(self.bob, bob, group, "settled", "0.00 RON", "Settled up")
-        self.assertIn(b'name="checkout_version" value="1"', self.alice.get(checkout).data)
-        self.post(self.alice, checkout, checkout_version=1, **prices)
-        self.assert_balance_card(self.alice, alice, group, "owed", "3.00 RON", "You are owed")
+        self.assertNotIn(b"Finish shopping", self.bob.get(f"/index.html/id={bob}?group={group}").data)
+        self.post(self.alice, lists, name="New groceries")
+        self.assertEqual(self.post(self.alice, checkout, **prices).status_code, 404)
+        self.assertIn(b"New groceries", self.alice.get(lists + "/2/checkout").data)
+
+    def test_checkout_edits_do_not_change_list_until_expense_is_saved(self):
+        alice, bob, group = self.group_with_bob()
+        lists = f"/groups/{group}/shopping"
+        checkout = lists + "/1/checkout"
+        self.post(self.alice, lists, name="Groceries")
+        self.post(self.alice, lists + "/1/items", name="Milk", requester_id=bob)
+        self.post(self.alice, lists + "/1/items", name="Bread", requester_id=alice)
+        result = self.post(self.alice, checkout, edit_checkout="remove:1", payer_id=alice, price_2="2.50")
+        self.assertEqual(result.status_code, 200)
+        self.assertNotIn(b"Milk", result.data)
+        self.assertIn(b'name="removed_item" value="1"', result.data)
+        self.assertIn(b'value="2.50"', result.data)
+        result = self.post(self.alice, checkout, edit_checkout="add", removed_item=1, price_2="2.50")
+        self.assertIn(b'name="new_item" value="-1"', result.data)
+        self.assertIn(b"Milk", self.alice.get(checkout).data)
+        fields = {"payer_id": alice, "removed_item": 1, "new_item": -1, "price_2": "2.50",
+                  "name_-1": "Rice", "requester_-1": bob, "price_-1": "invalid"}
+        invalid = self.post(self.alice, checkout, **fields)
+        self.assertEqual(invalid.status_code, 422)
+        self.assertIn(b'value="Rice"', invalid.data)
+        self.assertNotIn(b"Milk", invalid.data)
+        fields["price_-1"] = "3.12"
+        self.assertEqual(self.post(self.alice, checkout, **fields).status_code, 302)
+        with closing(open_database(app.config["DATABASE"])) as connection:
+            expense, = connection.execute("SELECT amount, description FROM expenses")
+            self.assertEqual(expense["amount"], 562)
+            self.assertEqual(expense["description"].splitlines(), ["Bread — alice: 2.50 RON", "Rice — bob: 3.12 RON"])
+
+    def test_deleting_a_legacy_shopping_expense_does_not_restore_the_list(self):
+        alice, _, group = self.group_with_bob()
+        base = f"/groups/{group}"
+        self.post(self.alice, base + "/expenses", name="Groceries", payer_id=alice, amount="10", split_mode="equal")
+        with closing(open_database(app.config["DATABASE"])) as connection, connection:
+            connection.execute("INSERT INTO shopping_lists VALUES (1, ?, 'Groceries', 1)", (group,))
+            connection.execute("INSERT INTO shopping_items VALUES (1, 1, ?, 'Milk')", (alice,))
+            # A legacy reopened list could still be referenced by an older correction.
+            connection.execute(
+                """INSERT INTO expenses (id, group_id, payer_id, amount, name, description, expense_date)
+                   SELECT 2, group_id, payer_id, amount, name, description, expense_date FROM expenses WHERE id = 1"""
+            )
+            connection.execute("INSERT INTO expense_deletions VALUES (2, ?, 0, 1)", (alice,))
+        self.assertEqual(self.post(self.alice, base + "/expenses/1/delete").status_code, 302)
+        self.assertEqual(self.alice.get(base + "/shopping/1/checkout").status_code, 404)
+        with closing(open_database(app.config["DATABASE"])) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM expense_deletions").fetchone()[0], 2)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM shopping_items").fetchone()[0], 0)
+            self.assertFalse(connection.execute("PRAGMA foreign_key_check").fetchall())
 
     def test_admin_can_revert_payment_and_delete_expense_without_replaying_old_forms(self):
         alice, bob, group = self.group_with_bob()

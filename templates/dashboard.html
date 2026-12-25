@@ -178,9 +178,9 @@
         <section class="group-section balances" id="balances" data-group-section aria-labelledby="balances-title">
           <div class="group-section-heading"><h2 id="balances-title">Balances and repayments</h2></div>
           <ul class="flat-list member-balances" data-paged-list="member balances">
-            {% for member in members %}
+            {% for member in balance_members %}
               {% set amount = balances[member.id] %}
-              <li><span>{{ "You" if member.id == g.user.id else member.username }}</span>
+              <li><span>{{ "You" if member.id == g.user.id else member.username }}{{ " (former member)" if member.id in former_members else "" }}</span>
                 <strong class="{{ 'negative' if amount < 0 else 'positive' if amount > 0 else 'muted' }}">
                   {% if amount < 0 %}Owes {{ (-amount) | ron }}
                   {% elif amount > 0 %}Gets back {{ amount | ron }}
@@ -237,7 +237,23 @@
                     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                     <button class="button secondary" type="submit" aria-label="Make {{ member.username }} admin">Make admin</button>
                   </form>
-                {% endif %}</li>
+                {% endif %}
+                {% if group.can_manage and member.id not in (group.owner_id, g.user.id) %}
+                  <button class="button secondary" type="button" aria-haspopup="dialog"
+                    aria-label="Remove {{ member.username }}" data-open-dialog="remove-member-{{ member.id }}">Remove</button>
+                  <dialog class="dashboard-dialog" id="remove-member-{{ member.id }}" aria-labelledby="remove-title-{{ member.id }}">
+                    <div class="dialog-card">
+                      <h2 id="remove-title-{{ member.id }}">Remove {{ member.display_name or member.username }}?</h2>
+                      <p>They’ll lose access to the group. Their expenses, payments and outstanding balance will stay in the ledger.</p>
+                      <form method="post" action="{{ url_for('remove_member', group_id=group.id, user_id=member.id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                        <button class="button secondary" type="button" data-close-dialog>Cancel</button>
+                        <button class="button primary" type="submit">Remove member</button>
+                      </form>
+                    </div>
+                  </dialog>
+                {% endif %}
+              </li>
             {% endfor %}
           </ul>
           {% if group.can_manage %}
@@ -267,7 +283,7 @@
                 <strong>{{ "you" if recipient == g.user.id else usernames[recipient] }}</strong>
                 <span>{{ amount | ron }}</span></p>
               {% if sender == g.user.id %}
-                {% set recipient_member = members | selectattr("id", "equalto", recipient) | first %}
+                {% set recipient_member = member_details[recipient] %}
                 <button class="button secondary" type="button" aria-haspopup="dialog"
                   data-open-dialog="payment-info-{{ recipient }}">Payment details</button>
                 <form class="repayment-form" method="post" action="{{ url_for('record_payment', group_id=group.id) }}">
@@ -302,6 +318,18 @@
                     {% endif %}
                   </div>
                 </dialog>
+              {% elif recipient == g.user.id and sender in former_members %}
+                <form class="repayment-form" method="post" action="{{ url_for('record_payment', group_id=group.id) }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <input type="hidden" name="former_sender_id" value="{{ sender }}">
+                  <input type="hidden" name="payment_version" value="{{ former_payment_versions[sender] }}">
+                  <label>Amount received (RON)
+                    <input type="number" name="paid_amount" min="0.01" step="0.01" inputmode="decimal"
+                      max="{{ '%d.%02d' | format(amount // 100, amount % 100) }}"
+                      value="{{ '%d.%02d' | format(amount // 100, amount % 100) }}" required>
+                  </label>
+                  <button class="button secondary" type="submit">Mark as received</button>
+                </form>
               {% elif recipient == g.user.id %}
                 <form method="post" action="{{ url_for('request_payment', group_id=group.id) }}">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
