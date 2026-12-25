@@ -1,0 +1,236 @@
+{% extends "base.html" %}
+{% block title %}{{ group.name if group else "Your groups" }} · Split Ledger{% endblock %}
+{% block main %}
+<div class="workspace">
+  <aside class="sidebar panel">
+    <details class="category"{% if group %} data-collapse="tablet"{% endif %} open><summary><h2>Your groups</h2></summary>
+    {% if groups %}
+      <nav class="group-nav" aria-label="Your groups" data-paged-list="groups">
+        {% for item in groups | reverse %}
+          <a href="{{ url_for('dashboard', user_id=g.user.id, group=item.id) }}"
+            {% if group and group.id == item.id %}aria-current="page"{% endif %}>
+            <span class="group-mark" aria-hidden="true">{{ item.name[0] | upper }}</span>
+            <span>{{ item.name }}</span>
+          </a>
+        {% endfor %}
+      </nav>
+    {% endif %}
+    <details class="group-action" {% if not groups %}open{% endif %}>
+      <summary>New group</summary>
+      <form method="post" action="{{ url_for('create_group') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Group name <input name="name" maxlength="80" required></label>
+        <button class="button primary wide" type="submit">Create group</button>
+      </form>
+    </details>
+    </details>
+  </aside>
+
+  <main class="dashboard">
+    {% for message in get_flashed_messages() %}
+      <p class="notice" role="status">{{ message }}</p>
+    {% endfor %}
+    {% if not group %}
+      <section class="panel empty-start">
+        <h1>Start with a group</h1>
+        <p>Create a group, or ask a group owner to add your username: <strong>{{ g.user.username }}</strong>.</p>
+      </section>
+    {% else %}
+      <div class="page-heading">
+        <div>
+          <h1>{{ group.name }}</h1>
+          <p>{{ members | length }} {{ "member" if members | length == 1 else "members" }}
+            <span aria-hidden="true">·</span> {{ expenses | length }} {{ "expense" if expenses | length == 1 else "expenses" }}</p>
+        </div>
+        <div class="page-actions">
+          <button class="button settle-action" type="button" aria-haspopup="dialog"
+            data-open-dialog="settle-up">Settle up</button>
+          {% if group.owner_id == g.user.id %}
+            <a class="button secondary" href="#add-member">Add member</a>
+          {% endif %}
+          <button class="button secondary" type="button" data-open-dialog="new-shopping-list">Shopping list</button>
+          <a class="button primary" href="#add-expense"><span aria-hidden="true">＋</span> Add expense</a>
+        </div>
+      </div>
+
+      {% include "shopping_lists.html" %}
+      <details class="category overview-category" open>
+        <summary><h2>Group overview</h2></summary>
+      <section class="overview" aria-label="Group totals">
+        {% set balance = balances[g.user.id] %}
+        <div class="balance-card balance-card--{{ 'owed' if balance > 0 else 'debt' if balance < 0 else 'settled' }}">
+          <p>Your net balance</p>
+          <strong>{{ (balance | abs) | ron }}</strong>
+          <span>{{ "You owe" if balance < 0 else "You are owed" if balance > 0 else "Settled up" }}</span>
+        </div>
+        <div class="total-card panel">
+          <p>Total group spending</p>
+          <strong>{{ total_spent | ron }}</strong>
+        </div>
+      </section>
+
+      </details>
+
+      <nav class="section-nav" aria-label="This group">
+        <a href="#activity">Activity</a>
+        <a href="#balances">Balances</a>
+        <a href="#members">Members</a>
+        <a href="#expense-calendar">Calendar</a>
+      </nav>
+
+      <div class="dashboard-grid">
+        <div class="main-stack">
+        <details class="panel activity category" id="activity" open>
+          <summary class="section-heading">
+            <h2>Expense activity</h2>
+            <span>Newest first</span>
+          </summary>
+          {% set mine = request.args.get('activity') == 'mine' %}
+          <nav class="activity-filter" aria-label="Filter expenses">
+            <a href="{{ url_for('dashboard', user_id=g.user.id, group=group.id, _anchor='activity') }}"
+              {% if not mine %}aria-current="true"{% endif %}>All</a>
+            <a href="{{ url_for('dashboard', user_id=g.user.id, group=group.id, activity='mine', _anchor='activity') }}"
+              {% if mine %}aria-current="true"{% endif %}>Paid by me</a>
+          </nav>
+          <div data-paged-list="expenses">
+          {% for expense in expenses if not mine or expense.payer_id == g.user.id %}
+            <details class="activity-row">
+              <summary>
+                <span class="activity-icon" aria-hidden="true">↗</span>
+                <span class="activity-title">
+                  <strong>{{ expense.name }}</strong>
+                  <span>{{ expense.expense_date }} · {{ "You paid" if expense.payer_id == g.user.id else "Paid by: " ~ usernames[expense.payer_id] }}</span>
+                </span>
+                <strong class="row-amount">{{ expense.amount | ron }}</strong>
+              </summary>
+              <div class="activity-detail">
+                {% if expense.description %}<p>{{ expense.description }}</p>{% endif %}
+                <ul class="flat-list" data-paged-list="expense shares">
+                  {% for share in shares[expense.id] %}
+                    <li><span>{{ "You" if share.user_id == g.user.id else usernames[share.user_id] }}</span><strong>{{ share.amount | ron }}</strong></li>
+                  {% endfor %}
+                </ul>
+              </div>
+            </details>
+          {% else %}
+            <p class="empty-note">{{ "No expenses paid by you yet." if mine else "No expenses yet. Add the first one to start tracking costs." }}</p>
+          {% endfor %}
+          </div>
+        </details>
+
+        <details class="panel balances category" id="balances" data-collapse="phone" open>
+          <summary><h2>Balances and repayments</h2></summary>
+          <ul class="flat-list member-balances" data-paged-list="member balances">
+            {% for member in members %}
+              {% set amount = balances[member.id] %}
+              <li><span>{{ "You" if member.id == g.user.id else member.username }}</span>
+                <strong class="{{ 'negative' if amount < 0 else 'positive' if amount > 0 else 'muted' }}">
+                  {% if amount < 0 %}Owes {{ (-amount) | ron }}
+                  {% elif amount > 0 %}Gets back {{ amount | ron }}
+                  {% else %}Settled{% endif %}
+                </strong>
+              </li>
+            {% endfor %}
+          </ul>
+          {% if payments %}
+            <details class="payment-history">
+              <summary>Recorded payments ({{ payments | length }})</summary>
+              <ul class="flat-list" data-paged-list="recorded payments">
+                {% for payment in payments %}
+                  <li><span>{{ usernames[payment.sender_id] }} → {{ usernames[payment.recipient_id] }}<br>
+                    <small>{{ payment.payment_date }}</small></span><strong>{{ payment.amount | ron }}</strong></li>
+                {% endfor %}
+              </ul>
+            </details>
+          {% endif %}
+        </details>
+        </div>
+
+        <div class="side-stack">
+        {% include "expense_form.html" %}
+        <details class="panel members category" id="members" data-collapse="always" open>
+          <summary><h2>Members</h2></summary>
+          <ul class="flat-list member-list" data-paged-list="members">
+            {% for member in members %}
+              <li><span>{{ member.display_name or member.username }}{{ " (you)" if member.id == g.user.id else "" }}</span>
+                {% if member.id == group.owner_id %}<span class="muted">Owner</span>{% endif %}</li>
+            {% endfor %}
+          </ul>
+          {% if group.owner_id == g.user.id %}
+            <form id="add-member" method="post" action="{{ url_for('add_member', group_id=group.id) }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <label>Existing username <input name="username" maxlength="30" required></label>
+              <button class="button secondary" type="submit">Add member</button>
+            </form>
+          {% endif %}
+        </details>
+        </div>
+      </div>
+          <dialog class="dashboard-dialog settlement" id="settle-up" aria-labelledby="settlement-title">
+          <div class="dialog-card">
+          <div class="section-heading">
+            <h2 id="settlement-title">Suggested repayments</h2>
+            <button type="button" class="button secondary" data-close-dialog>Close</button>
+          </div>
+          {% set own_transfers = transfers | selectattr('0', 'equalto', g.user.id) | list %}
+          {% set other_transfers = transfers | rejectattr('0', 'equalto', g.user.id) | list %}
+          <div data-paged-list="suggested repayments">
+          {% for sender, recipient, amount in own_transfers + other_transfers %}
+            <div class="transfer{% if sender == g.user.id %} your-transfer{% endif %}">
+              <p><strong>{{ "You" if sender == g.user.id else usernames[sender] }}</strong>
+                {{ "pay" if sender == g.user.id else "pays" }}
+                <strong>{{ "you" if recipient == g.user.id else usernames[recipient] }}</strong>
+                <span>{{ amount | ron }}</span></p>
+              {% if sender == g.user.id %}
+                {% set recipient_member = members | selectattr("id", "equalto", recipient) | first %}
+                <button class="button secondary" type="button" aria-haspopup="dialog"
+                  data-open-dialog="payment-info-{{ recipient }}">Payment details</button>
+                <form class="repayment-form" method="post" action="{{ url_for('record_payment', group_id=group.id) }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <input type="hidden" name="recipient_id" value="{{ recipient }}">
+                  <input type="hidden" name="payment_version" value="{{ payment_version }}">
+                  <label>Amount paid (RON)
+                    <input type="number" name="paid_amount" min="0.01" step="0.01" inputmode="decimal"
+                      max="{{ '%d.%02d' | format(amount // 100, amount % 100) }}"
+                      value="{{ '%d.%02d' | format(amount // 100, amount % 100) }}" required>
+                  </label>
+                  <button class="button secondary" type="submit">Mark as paid</button>
+                </form>
+                <dialog class="dashboard-dialog" id="payment-info-{{ recipient }}" aria-labelledby="payment-title-{{ recipient }}">
+                  <div class="dialog-card">
+                    <div class="section-heading">
+                      <h2 id="payment-title-{{ recipient }}">{{ recipient_member.display_name or recipient_member.username }}</h2>
+                      <button class="button secondary" type="button" data-close-dialog>Close</button>
+                    </div>
+                    <p class="field-help">Payment information</p>
+                    <dl class="contact-list">
+                      {% if recipient_member.full_name %}<div><dt>Name</dt><dd>{{ recipient_member.full_name }}</dd></div>{% endif %}
+                      {% if recipient_member.email %}<div><dt>Email</dt><dd><a href="mailto:{{ recipient_member.email }}">{{ recipient_member.email }}</a></dd></div>{% endif %}
+                      {% if recipient_member.phone %}<div><dt>Phone</dt><dd><a href="tel:{{ recipient_member.phone }}">{{ recipient_member.phone }}</a></dd></div>{% endif %}
+                      {% if recipient_member.iban %}<div><dt>IBAN</dt><dd>{{ recipient_member.iban }}</dd></div>{% endif %}
+                      {% if recipient_member.revolut_username %}<div><dt>Revolut</dt><dd>{{ recipient_member.revolut_username }}</dd></div>{% endif %}
+                      {% set payment_link = revolut_payment_link(recipient_member.revolut_username, recipient_member.revolut_link) %}
+                      {% if payment_link %}<div><dt>Revolut link</dt><dd><a href="{{ payment_link }}" target="_blank" rel="noopener">Open payment link</a></dd></div>{% endif %}
+                    </dl>
+                    {% if not (recipient_member.full_name or recipient_member.email or recipient_member.phone or recipient_member.iban or recipient_member.revolut_username or recipient_member.revolut_link) %}
+                      <p class="empty-note">This member has not added payment details yet.</p>
+                    {% endif %}
+                  </div>
+                </dialog>
+              {% endif %}
+            </div>
+          {% else %}
+            <p class="empty-note">No repayments needed.</p>
+          {% endfor %}
+          </div>
+          </div>
+          </dialog>
+      {% include "expense_calendar.html" %}
+      <script src="{{ url_for('static', filename='expense-form.js') }}" defer></script>
+      <script src="{{ url_for('static', filename='dialogs.js') }}" defer></script>
+    {% endif %}
+  </main>
+</div>
+<script src="{{ url_for('static', filename='categories.js') }}" defer></script>
+<script src="{{ url_for('static', filename='paged-lists.js') }}" defer></script>
+{% endblock %}

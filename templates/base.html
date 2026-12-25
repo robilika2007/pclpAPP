@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Split Ledger{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="{{ url_for('home') }}">
+        <span class="brand-mark" aria-hidden="true">∕∕</span>
+        Split Ledger
+      </a>
+      {% if g.user %}
+        <form class="account" method="post" action="{{ url_for('logout') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <span class="avatar" aria-hidden="true">{{ g.user.username[0] | upper }}</span>
+          <a class="account-name" href="{{ url_for('profile') }}">{{ g.user.display_name or g.user.username }}</a>
+          <a class="button secondary" href="{{ url_for('profile') }}">Profile</a>
+          <button class="button secondary" type="submit">Log out</button>
+        </form>
+      {% endif %}
+    </div>
+  </header>
+  {% block main %}{% endblock %}
+</body>
+</html>

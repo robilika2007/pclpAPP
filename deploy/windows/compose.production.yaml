@@ -1,0 +1,14 @@
+name: split-ledger-production
+services:
+  app:
+    image: ${APP_IMAGE:-ghcr.io/robilika2007/pclpapp:production}
+    restart: unless-stopped
+    environment:
+      COOKIE_SECURE: "1"
+    ports:
+      - "127.0.0.1:8080:5002"
+    volumes:
+      - expenses-data:/data
+
+volumes:
+  expenses-data:

@@ -1,0 +1,41 @@
+{% macro token() %}<input type="hidden" name="csrf_token" value="{{ csrf_token }}">{% endmacro %}
+<dialog class="dashboard-dialog" id="new-shopping-list" aria-labelledby="new-list-title">
+  <div class="dialog-card">
+    <div class="section-heading"><h2 id="new-list-title">New shopping list</h2>
+      <button class="button secondary" type="button" data-close-dialog>Close</button></div>
+    <form method="post" action="{{ url_for('create_shopping_list', group_id=group.id) }}">
+      {{ token() }}
+      <label>List name <input name="name" maxlength="100" required></label>
+      <button class="button primary">Create list</button>
+    </form>
+  </div>
+</dialog>
+{% for shopping in shopping_lists %}
+<section class="panel shopping-list">
+  <h2>{{ shopping.name }}</h2>
+  {% if shopping['items'] %}
+    <ul>{% for item in shopping['items'] %}<li>{{ item.name }}</li>{% endfor %}</ul>
+    <div class="page-actions">
+      <button class="button secondary" type="button" data-open-dialog="orders-{{ shopping.id }}">Who ordered what?</button>
+      <a class="button primary" href="{{ url_for('shopping_checkout', group_id=group.id, list_id=shopping.id) }}">Finish shopping</a>
+    </div>
+    <dialog class="dashboard-dialog" id="orders-{{ shopping.id }}" aria-labelledby="orders-title-{{ shopping.id }}">
+      <div class="dialog-card">
+        <div class="section-heading"><h2 id="orders-title-{{ shopping.id }}">{{ shopping.name }} orders</h2>
+          <button type="button" class="button secondary" data-close-dialog>Close</button></div>
+        <ul>{% for item in shopping['items'] %}<li>{{ item.name }} — {{ usernames[item.requester_id] }}</li>{% endfor %}</ul>
+      </div>
+    </dialog>
+  {% else %}<p>No items yet.</p>{% endif %}
+  <details class="group-action"><summary>Add item</summary>
+    <form method="post" action="{{ url_for('add_shopping_item', group_id=group.id, list_id=shopping.id) }}">
+      {{ token() }}
+      <label>Item <input name="name" maxlength="100" required></label>
+      <label>Requested by <select name="requester_id">{% for member in members %}
+        <option value="{{ member.id }}" {% if member.id == g.user.id %}selected{% endif %}>{{ usernames[member.id] }}</option>
+      {% endfor %}</select></label>
+      <button class="button primary">Add item</button>
+    </form>
+  </details>
+</section>
+{% endfor %}

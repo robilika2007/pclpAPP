@@ -1,0 +1,138 @@
+import os
+import sqlite3
+from pathlib import Path
+
+
+DATABASE_PATH = Path(os.environ.get("DATABASE_PATH") or Path(__file__).with_name("expenses_v1.db"))
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS app_settings (
+    name TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS auth_limits (
+    key TEXT PRIMARY KEY,
+    attempts INTEGER NOT NULL,
+    reset_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    username TEXT NOT NULL COLLATE NOCASE UNIQUE,
+    password_hash TEXT NOT NULL,
+    email TEXT NOT NULL DEFAULT '',
+    phone TEXT NOT NULL DEFAULT '',
+    full_name TEXT NOT NULL DEFAULT '',
+    display_name TEXT NOT NULL DEFAULT '',
+    iban TEXT NOT NULL DEFAULT '',
+    revolut_username TEXT NOT NULL DEFAULT '',
+    revolut_link TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS groups (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    owner_id INTEGER NOT NULL REFERENCES users(id)
+);
+
+CREATE TABLE IF NOT EXISTS group_members (
+    group_id INTEGER NOT NULL REFERENCES groups(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    PRIMARY KEY (group_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS expenses (
+    id INTEGER PRIMARY KEY,
+    group_id INTEGER NOT NULL,
+    payer_id INTEGER NOT NULL,
+    amount INTEGER NOT NULL CHECK (amount > 0),
+    name TEXT NOT NULL,
+    description TEXT NOT NULL,
+    expense_date TEXT NOT NULL,
+    FOREIGN KEY (group_id, payer_id) REFERENCES group_members(group_id, user_id)
+);
+
+-- Store the payer's own share too; it is not a debt to another user.
+CREATE TABLE IF NOT EXISTS expense_shares (
+    expense_id INTEGER NOT NULL REFERENCES expenses(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    amount INTEGER NOT NULL CHECK (amount > 0),
+    PRIMARY KEY (expense_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS expense_submissions (
+    token TEXT PRIMARY KEY,
+    expense_id INTEGER NOT NULL REFERENCES expenses(id)
+);
+
+CREATE TABLE IF NOT EXISTS shopping_lists (
+    id INTEGER PRIMARY KEY,
+    group_id INTEGER NOT NULL REFERENCES groups(id),
+    name TEXT NOT NULL,
+    expense_id INTEGER UNIQUE REFERENCES expenses(id)
+);
+
+CREATE TABLE IF NOT EXISTS shopping_items (
+    id INTEGER PRIMARY KEY,
+    list_id INTEGER NOT NULL REFERENCES shopping_lists(id),
+    requester_id INTEGER NOT NULL REFERENCES users(id),
+    name TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS open_shopping_lists ON shopping_lists(group_id) WHERE expense_id IS NULL;
+CREATE INDEX IF NOT EXISTS shopping_items_by_list ON shopping_items(list_id);
+
+CREATE TABLE IF NOT EXISTS payments (
+    id INTEGER PRIMARY KEY,
+    group_id INTEGER NOT NULL,
+    sender_id INTEGER NOT NULL,
+    recipient_id INTEGER NOT NULL,
+    amount INTEGER NOT NULL CHECK (amount > 0),
+    payment_date TEXT NOT NULL,
+    CHECK (sender_id <> recipient_id),
+    FOREIGN KEY (group_id, sender_id) REFERENCES group_members(group_id, user_id),
+    FOREIGN KEY (group_id, recipient_id) REFERENCES group_members(group_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS expenses_by_group ON expenses(group_id, expense_date, id);
+CREATE INDEX IF NOT EXISTS payments_by_group ON payments(group_id, id);
+"""
+
+
+def open_database(path):
+    connection = sqlite3.connect(path)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA foreign_keys = ON")
+    return connection
+
+
+def create_database(path=DATABASE_PATH):
+    connection = open_database(path)
+    try:
+        connection.executescript(SCHEMA)
+        # Keep databases created by older versions usable without a destructive
+        # reset. SQLite does not support IF NOT EXISTS for ADD COLUMN.
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(users)")}
+        profile_columns = {
+            "email": "TEXT NOT NULL DEFAULT ''",
+            "phone": "TEXT NOT NULL DEFAULT ''",
+            "full_name": "TEXT NOT NULL DEFAULT ''",
+            "display_name": "TEXT NOT NULL DEFAULT ''",
+            "iban": "TEXT NOT NULL DEFAULT ''",
+            "revolut_username": "TEXT NOT NULL DEFAULT ''",
+            "revolut_link": "TEXT NOT NULL DEFAULT ''",
+        }
+        for name, definition in profile_columns.items():
+            if name not in columns:
+                connection.execute(f"ALTER TABLE users ADD COLUMN {name} {definition}")
+        connection.execute(
+            "UPDATE users SET display_name = username WHERE display_name = '' OR display_name IS NULL"
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+
+if __name__ == "__main__":
+    create_database()
+    print(f"Database ready: {DATABASE_PATH}")

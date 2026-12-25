@@ -1,0 +1,146 @@
+{% macro expense_button(expense) -%}
+  <button class="calendar-expense" type="button" aria-haspopup="dialog"
+    aria-label="{{ expense.name }}, {{ expense.amount | ron }}, {{ expense.expense_date }}"
+    data-open-dialog="calendar-expense-{{ expense.id }}">{{ expense.name }}</button>
+{%- endmacro %}
+{% macro daily_balance(day_iso) -%}
+  {% set amount = calendar.daily_net.get(day_iso, 0) %}
+  {% set formatted = (amount | abs) | ron %}
+  {% set meaning = ('You are owed ' ~ formatted) if amount > 0 else
+                   ('You owe ' ~ formatted) if amount < 0 else 'No net expense balance' %}
+  <span class="calendar-net {{ 'positive' if amount > 0 else 'negative' if amount < 0 else 'muted' }}"
+    title="{{ meaning }} from expenses on {{ day_iso }}">
+    <span aria-hidden="true">{{ '+' if amount > 0 else '−' if amount < 0 else '' }}{{ formatted | replace(' RON', '') if amount else '0' }}</span>
+    <span class="calendar-net-label">{{ meaning }} from expenses on {{ day_iso }}</span>
+  </span>
+{%- endmacro %}
+{% macro day_dialog(iso, label, entries) %}
+  <dialog class="dashboard-dialog" id="day-{{ iso }}" aria-labelledby="title-{{ iso }}">
+    <div class="dialog-card">
+      <div class="section-heading">
+        <h2 id="title-{{ iso }}">{{ label }}</h2>
+        <button class="button secondary" type="button" data-close-dialog>Close</button>
+      </div>
+      {% if entries %}
+        <p class="day-total">{{ entries | length }} expense{{ 's' if entries | length != 1 }} · <strong>{{ entries | sum(attribute='amount') | ron }}</strong> spent</p>
+        {% set net = calendar.daily_net.get(iso, 0) %}
+        <p>{{ 'You are owed' if net > 0 else 'You owe' if net < 0 else 'Net balance:' }} {{ (net | abs) | ron }} from these expenses.</p>
+        <ul class="flat-list day-ledger">
+          {% for item in entries %}
+            <li><span>{{ expense_button(item) }}<small>Paid by {{ usernames[item.payer_id] }}</small></span><strong>{{ item.amount | ron }}</strong></li>
+          {% endfor %}
+        </ul>
+      {% else %}
+        <p class="empty-note">No expenses recorded for this date.</p>
+      {% endif %}
+    </div>
+  </dialog>
+{% endmacro %}
+<details open data-collapse="phone" class="panel expense-calendar category" id="expense-calendar" aria-labelledby="expense-calendar-title">
+  <summary class="section-heading">
+    <h2 id="expense-calendar-title">Expense calendar</h2>
+    <span>Last 5 days</span>
+  </summary>
+  <ol class="calendar-strip" aria-label="Expenses over the last five days">
+    {% for day, day_expenses in calendar.recent.items() %}
+      <li class="calendar-strip-day{% if day == calendar.today %} calendar-strip-today{% endif %}">
+        <button type="button" class="date-button" data-open-dialog="day-{{ day.isoformat() }}" aria-haspopup="dialog" aria-label="View expenses for {{ day.strftime('%A, %d %B %Y') }}">
+        <time datetime="{{ day.isoformat() }}" aria-label="{{ day.strftime('%A, %d %B %Y') }}"
+          {% if day == calendar.today %}aria-current="date"{% endif %}>
+          <span>{{ "Today" if day == calendar.today else day.strftime("%a") }}</span>
+          <strong>{{ day.day }}</strong>
+        </time>
+        </button>
+        {{ daily_balance(day.isoformat()) }}
+        <div class="calendar-strip-entries" data-paged-list="expenses on {{ day.isoformat() }}">
+          {% for expense in day_expenses %}
+            {{ expense_button(expense) }}
+          {% else %}
+            <span class="calendar-strip-empty" aria-label="No expenses">—</span>
+          {% endfor %}
+        </div>
+      </li>
+    {% endfor %}
+  </ol>
+  <p class="field-help calendar-legend">Select a date for its expenses. Daily balances (RON): + owed to you, − you owe. Repayments are excluded.</p>
+  <details class="calendar-month-view"{% if calendar.expanded %} open{% endif %}>
+    <summary class="button secondary calendar-toggle">
+      <span class="calendar-show-month">Show month calendar</span>
+      <span class="calendar-hide-month">Hide month calendar</span>
+      <span class="calendar-chevron" aria-hidden="true"></span>
+    </summary>
+    <div class="calendar-month-content">
+    <nav class="calendar-navigation" aria-label="Calendar months">
+      {% if calendar.previous %}
+        <a class="button secondary" aria-label="Previous month"
+          href="{{ url_for('dashboard', user_id=g.user.id, group=group.id, month=calendar.previous, activity=request.args.get('activity'), _anchor='expense-calendar') }}">‹</a>
+      {% endif %}
+      <strong id="calendar-month">{{ calendar.label }}</strong>
+      {% if calendar.next %}
+        <a class="button secondary" aria-label="Next month"
+          href="{{ url_for('dashboard', user_id=g.user.id, group=group.id, month=calendar.next, activity=request.args.get('activity'), _anchor='expense-calendar') }}">›</a>
+      {% endif %}
+    </nav>
+  <table class="calendar-grid" aria-labelledby="calendar-month">
+    <thead>
+      <tr>
+        {% for day in ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] %}<th scope="col">{{ day }}</th>{% endfor %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for week in calendar.weeks %}
+        <tr>
+          {% for day in week %}
+            <td{% if day == calendar.current_day %} class="calendar-today"{% endif %}>
+              {% if day %}
+                <div class="calendar-day-heading">
+                  <button type="button" class="date-button{% if calendar.by_day.get(day) %} has-expenses{% endif %}"
+                    data-open-dialog="day-{{ calendar.month_key }}-{{ '%02d' | format(day) }}" aria-haspopup="dialog"
+                    aria-label="View {{ calendar.by_day.get(day, []) | length }} expenses for {{ calendar.label }}, day {{ day }}"
+                    {% if day == calendar.current_day %}aria-current="date"{% endif %}>{{ day }}</button>
+                  {{ daily_balance(calendar.month_key ~ ('-%02d' | format(day))) }}
+                </div>
+                {% if calendar.by_day.get(day) %}
+                  <div class="calendar-month-entries" data-paged-list="expenses on {{ calendar.label }}, day {{ day }}">
+                    {% for expense in calendar.by_day[day] %}
+                      {{ expense_button(expense) }}
+                    {% endfor %}
+                  </div>
+                {% endif %}
+              {% endif %}
+            </td>
+          {% endfor %}
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if not calendar.by_day %}<p class="empty-note">No expenses this month.</p>{% endif %}
+    </div>
+  </details>
+  {% for week in calendar.weeks %}
+    {% for day in week if day %}
+      {{ day_dialog(calendar.month_key ~ ('-%02d' | format(day)), day ~ ' ' ~ calendar.label, calendar.by_day.get(day, [])) }}
+    {% endfor %}
+  {% endfor %}
+  {% for day, entries in calendar.recent.items() if not day.isoformat().startswith(calendar.month_key) %}
+    {{ day_dialog(day.isoformat(), day.strftime('%d %B %Y'), entries) }}
+  {% endfor %}
+  {% for expense in calendar.visible_expenses %}
+      <dialog class="dashboard-dialog" id="calendar-expense-{{ expense.id }}" aria-labelledby="calendar-title-{{ expense.id }}">
+        <div class="dialog-card">
+          <div class="section-heading">
+            <h2 id="calendar-title-{{ expense.id }}">{{ expense.name }}</h2>
+            <button class="button secondary" type="button" data-close-dialog>Close</button>
+          </div>
+          <p>{{ expense.expense_date }} · Paid by {{ usernames[expense.payer_id] }} · <strong>{{ expense.amount | ron }}</strong></p>
+          {% if expense.description %}<p>{{ expense.description }}</p>{% endif %}
+          <h3>Split</h3>
+          <ul class="flat-list" data-paged-list="expense shares">
+            {% for share in shares[expense.id] %}
+              <li><span>{{ usernames[share.user_id] }}</span><strong>{{ share.amount | ron }}</strong></li>
+            {% endfor %}
+          </ul>
+        </div>
+      </dialog>
+  {% endfor %}
+</details>
