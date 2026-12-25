@@ -10,9 +10,11 @@
     </form>
   </div>
 </dialog>
-<details class="panel category shopping-area" id="shopping" data-collapse="phone" open>
-  <summary><h2>Shopping lists</h2></summary>
-  <button class="button secondary" type="button" aria-haspopup="dialog" data-open-dialog="new-shopping-list">New list</button>
+<section class="group-section shopping-area" id="shopping" data-group-section aria-labelledby="shopping-title">
+  <div class="group-section-heading">
+    <h2 id="shopping-title">Shopping lists</h2>
+    <button class="button secondary" type="button" aria-haspopup="dialog" data-open-dialog="new-shopping-list">New list</button>
+  </div>
 {% for shopping in shopping_lists %}
 <section class="shopping-list">
   <h3>{{ shopping.name }}</h3>
@@ -44,4 +46,4 @@
 {% else %}
 <p class="empty-note">No open shopping lists.</p>
 {% endfor %}
-</details>
+</section>

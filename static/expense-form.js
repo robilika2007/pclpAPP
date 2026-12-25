@@ -56,4 +56,3 @@ splitMode.addEventListener("change", updateSplit);
 totalInput.addEventListener("input", updateSplit);
 for (const fieldset of splitFields) fieldset.addEventListener("input", updateSplit);
 updateSplit();
-document.getElementById("expense-error")?.focus();

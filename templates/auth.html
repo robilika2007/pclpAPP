@@ -26,7 +26,7 @@
           autocomplete="{{ 'new-password' if signing_up else 'current-password' }}">
       </label>
       {% if signing_up %}<p class="field-help" id="password-hint">Use at least {{ password_min }} characters.</p>{% endif %}
-      <label><input type="checkbox" name="remember_device" value="yes"> Stay signed in on this device for 30 days</label>
+      <label class="check-row auth-remember"><input type="checkbox" name="remember_device" value="yes"> Stay signed in on this device for 30 days</label>
       <button class="button primary wide" type="submit">{{ "Create account" if signing_up else "Log in" }}</button>
     </form>
     <p class="auth-switch">

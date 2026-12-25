@@ -414,6 +414,8 @@ class AppTests(unittest.TestCase):
                              payer_id=alice_id, amount="30", split_mode="exact",
                              **{f"share_{alice_id}": "10", f"share_{bob_id}": "15"})
         self.assertEqual(response.status_code, 422)
+        self.assertRegex(response.get_data(as_text=True), r'<dialog[^>]+id="add-expense"[^>]+data-show-on-load')
+        self.assertIn(b'id="expense-error"', response.data)
         with closing(open_database(app.config["DATABASE"])) as db:
             for table in ("expenses", "expense_shares", "expense_submissions"):
                 with self.subTest(table=table):

@@ -1,5 +1,12 @@
 {% extends "base.html" %}
 {% from "group_theme_picker.html" import theme_picker %}
+{% macro section_link(target, label, icon) %}
+  <a href="#{{ target }}">
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65"
+      stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ icon }}"/></svg>
+    <span>{{ label }}</span>
+  </a>
+{% endmacro %}
 {% block title %}{{ group.name if group else "Your groups" }} · Split Ledger{% endblock %}
 {% block main %}
 {% set editing_groups = request.args.get('edit_groups') == '1' %}
@@ -72,8 +79,8 @@
   </aside>
 
   <main class="dashboard"{% if group %} data-group-theme="{{ group.theme }}"{% endif %}>
-    {% for message in get_flashed_messages() %}
-      <p class="notice" role="status">{{ message }}</p>
+    {% for category, message in get_flashed_messages(with_categories=true) %}
+      <p class="notice{% if category == 'correction' %} notice--correction{% endif %}" role="status">{{ message }}</p>
     {% endfor %}
     {% if not group %}
       <section class="panel empty-start">
@@ -88,7 +95,8 @@
             <span aria-hidden="true">·</span> {{ expenses | length }} {{ "expense" if expenses | length == 1 else "expenses" }}</p>
         </div>
         <div class="page-actions group-primary-actions">
-          <a class="button primary" href="#add-expense"><span aria-hidden="true">＋</span> Add expense</a>
+          <button class="button primary" type="button" aria-haspopup="dialog"
+            data-open-dialog="add-expense"><span aria-hidden="true">＋</span> Add expense</button>
           <button class="button settle-action" type="button" aria-haspopup="dialog"
             data-open-dialog="settle-up">Settle up</button>
           {% if group.can_manage %}
@@ -110,27 +118,26 @@
         </div>
       </section>
 
-      <nav class="section-nav" aria-label="This group">
-        <a href="#balances">Balances</a>
-        <a href="#expense-calendar">Calendar</a>
-        <a href="#shopping">Shopping</a>
-        <a href="#members">Members</a>
-      </nav>
+      <div class="group-ledger">
+        <nav class="section-nav" aria-label="Group sections" data-section-nav>
+          {{ section_link('activity', 'Activity', 'M4 6h2m4 0h10M4 12h2m4 0h10M4 18h2m4 0h10') }}
+          {{ section_link('balances', 'Balances', 'M4 8h15m-4-4 4 4-4 4M20 16H5m4-4-4 4 4 4') }}
+          {{ section_link('expense-calendar', 'Calendar', 'M4 6h16v14H4zM8 4v4m8-4v4M4 10h16') }}
+          {{ section_link('shopping', 'Shopping', 'M5 9h14l1 11H4L5 9Zm4 1V7a3 3 0 0 1 6 0v3') }}
+          {{ section_link('members', 'Members', 'M15 8a3 3 0 1 1-6 0 3 3 0 0 1 6 0ZM5 20v-1a7 5 0 0 1 14 0v1M6 6a2 2 0 0 0 0 4m12-4a2 2 0 0 1 0 4') }}
+        </nav>
 
-      <div class="dashboard-grid">
-        <div class="main-stack">
-        <details class="panel activity category" id="activity" open>
-          <summary class="section-heading">
-            <h2>Expense activity</h2>
-            <span>Newest first</span>
-          </summary>
+        <section class="group-section activity" id="activity" data-group-section aria-labelledby="activity-title">
           {% set mine = request.args.get('activity') == 'mine' %}
-          <nav class="activity-filter" aria-label="Filter expenses">
-            <a href="{{ url_for('dashboard', user_id=g.user.id, group=group.id, _anchor='activity') }}"
-              {% if not mine %}aria-current="true"{% endif %}>All</a>
-            <a href="{{ url_for('dashboard', user_id=g.user.id, group=group.id, activity='mine', _anchor='activity') }}"
-              {% if mine %}aria-current="true"{% endif %}>Paid by me</a>
-          </nav>
+          <div class="group-section-heading">
+            <h2 id="activity-title">Expense activity</h2>
+            <nav class="activity-filter" aria-label="Filter expenses">
+              <a href="{{ url_for('dashboard', user_id=g.user.id, group=group.id, _anchor='activity') }}"
+                {% if not mine %}aria-current="true"{% endif %}>All</a>
+              <a href="{{ url_for('dashboard', user_id=g.user.id, group=group.id, activity='mine', _anchor='activity') }}"
+                {% if mine %}aria-current="true"{% endif %}>Paid by me</a>
+            </nav>
+          </div>
           <div data-paged-list="expenses">
           {% for expense in expenses if not mine or expense.payer_id == g.user.id %}
             <details class="activity-row">
@@ -152,7 +159,8 @@
                 {% if group.can_manage %}
                   <details class="ledger-correction">
                     <summary>Delete expense</summary>
-                    <form method="post" action="{{ url_for('delete_expense', group_id=group.id, expense_id=expense.id) }}">
+                    <form method="post" data-correction-form
+                      action="{{ url_for('delete_expense', group_id=group.id, expense_id=expense.id) }}">
                       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                       <p>Remove this expense from the group’s totals and balances?</p>
                       <button class="button danger" type="submit">Confirm deletion</button>
@@ -165,10 +173,10 @@
             <p class="empty-note">{{ "No expenses paid by you yet." if mine else "No expenses yet. Add the first one to start tracking costs." }}</p>
           {% endfor %}
           </div>
-        </details>
+        </section>
 
-        <details class="panel balances category" id="balances" data-collapse="phone" open>
-          <summary><h2>Balances and repayments</h2></summary>
+        <section class="group-section balances" id="balances" data-group-section aria-labelledby="balances-title">
+          <div class="group-section-heading"><h2 id="balances-title">Balances and repayments</h2></div>
           <ul class="flat-list member-balances" data-paged-list="member balances">
             {% for member in members %}
               {% set amount = balances[member.id] %}
@@ -194,7 +202,8 @@
                     {% if group.can_manage and payment.reverted_at is none %}
                       <details class="ledger-correction">
                         <summary>Revert payment</summary>
-                        <form method="post" action="{{ url_for('revert_payment', group_id=group.id, payment_id=payment.id) }}">
+                        <form method="post" data-correction-form
+                          action="{{ url_for('revert_payment', group_id=group.id, payment_id=payment.id) }}">
                           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                           <p>Undo this payment in the ledger? This won’t refund money already sent.</p>
                           <button class="button danger" type="submit">Confirm reversal</button>
@@ -206,13 +215,18 @@
               </ul>
             </details>
           {% endif %}
-        </details>
-        </div>
+        </section>
 
-        <div class="side-stack">
-        {% include "expense_form.html" %}
-        <details class="panel members category" id="members" data-collapse="always" open>
-          <summary><h2>Members</h2></summary>
+        {% include "expense_calendar.html" %}
+        {% include "shopping_lists.html" %}
+
+        <section class="group-section members" id="members" data-group-section aria-labelledby="members-title">
+          <div class="group-section-heading">
+            <h2 id="members-title">Members</h2>
+            {% if group.can_manage %}
+              <a class="button secondary" href="{{ url_for('share_invite', group_id=group.id) }}">Invite by link or QR</a>
+            {% endif %}
+          </div>
           <ul class="flat-list member-list" data-paged-list="members">
             {% for member in members %}
               <li><span>{{ member.display_name or member.username }}{{ " (you)" if member.id == g.user.id else "" }}</span>
@@ -227,16 +241,15 @@
             {% endfor %}
           </ul>
           {% if group.can_manage %}
-            <a class="button secondary" href="{{ url_for('share_invite', group_id=group.id) }}">Invite by link or QR</a>
             <form id="add-member" method="post" action="{{ url_for('add_member', group_id=group.id) }}">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <label>Existing username <input name="username" maxlength="30" required></label>
               <button class="button secondary" type="submit">Add member</button>
             </form>
           {% endif %}
-        </details>
-        </div>
+        </section>
       </div>
+      {% include "expense_form.html" %}
           <dialog class="dashboard-dialog settlement" id="settle-up" aria-labelledby="settlement-title"
             {% if request.args.get('settle') == '1' %}data-show-on-load{% endif %}>
           <div class="dialog-card">
@@ -305,10 +318,8 @@
           </div>
           </div>
           </dialog>
-      {% include "expense_calendar.html" %}
-      {% include "shopping_lists.html" %}
-      <script src="{{ url_for('static', filename='expense-form.js') }}" defer></script>
       <script src="{{ url_for('static', filename='dialogs.js') }}" defer></script>
+      <script src="{{ url_for('static', filename='expense-form.js') }}" defer></script>
     {% endif %}
   </main>
 </div>

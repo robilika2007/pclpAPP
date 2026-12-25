@@ -1,0 +1,28 @@
+/* Only authenticated pages opt in, so signing out never shows an old ledger snapshot. */
+@view-transition { navigation: auto; }
+
+::view-transition { pointer-events: none; }
+
+::view-transition-group(root) { animation-duration: var(--motion-standard); }
+::view-transition-old(root) { animation: page-out var(--motion-quick) ease-in both; }
+::view-transition-new(root) { animation: page-in var(--motion-standard) var(--motion-ease) both; }
+
+@keyframes page-out {
+  to { opacity: 0; }
+}
+
+@keyframes page-in {
+  from { opacity: 0; translate: 0 4px; }
+  to { opacity: 1; translate: none; }
+}
+
+.correction-pending { view-transition-name: ledger-correction; }
+
+::view-transition-group(ledger-correction) { animation-duration: var(--motion-standard); }
+::view-transition-old(ledger-correction) {
+  animation: correction-out var(--motion-standard) var(--motion-ease) both;
+}
+
+@keyframes correction-out {
+  to { opacity: 0; translate: 9px 0; clip-path: inset(14% 0); }
+}
