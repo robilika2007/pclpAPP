@@ -542,14 +542,79 @@ input[aria-invalid="true"]:not([type="hidden"]) { border-color: #9a332b; }
 .category[open] > summary { margin-bottom: .65rem; }
 .category:not([open]) > summary { margin-bottom: 0; }
 .category.panel:not([open]) { padding-block: .4rem; }
-.overview-category > summary { padding-inline: .5rem; }
-
-.dashboard[data-group-theme] :is(.category > summary, .shopping-list) > h2 { color: var(--accent-strong); }
+.dashboard[data-group-theme] .category > summary > h2 { color: var(--accent-strong); }
 .dashboard[data-group-theme] .category > summary::after { border-color: var(--group-mark-active); }
 .dashboard[data-group-theme] :is(.category.panel, .shopping-list) {
   background: linear-gradient(180deg, var(--accent-soft), white 4rem);
 }
 
-.shopping-list, .shopping-checkout { padding: 1.25rem; }
+.shopping-area { margin-top: .95rem; }
+.shopping-list { border-top: 1px solid var(--line); margin-top: .9rem; padding-top: .85rem; }
+.shopping-list h3 { color: var(--accent-strong); font-size: 1.12rem; }
+.shopping-checkout { padding: 1.25rem; }
 .shopping-checkout { max-width: 36rem; margin: 2rem auto; }
 .activity-detail > p { white-space: pre-line; }
+
+.ledger-correction { flex: 0 0 100%; color: #8c2e28; }
+.ledger-correction > summary {
+  display: list-item; width: fit-content; min-height: 44px; padding: .65rem 0;
+  list-style: revert; font-size: .88rem; font-weight: 700;
+}
+.ledger-correction > summary::-webkit-details-marker { display: revert; }
+.ledger-correction p { margin-bottom: .5rem; color: var(--muted); font-size: .9rem; }
+.ledger-correction form { padding-bottom: .5rem; }
+.danger { background: #8c2e28; color: white; }
+.danger:hover { background: #69211c; }
+.payment-entry s { color: var(--muted); }
+
+@media (max-width: 640px) {
+  .workspace {
+    width: min(100% - 2rem, 34rem); gap: .75rem; margin-block: .6rem 2rem;
+  }
+  .workspace .sidebar {
+    padding: 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent;
+  }
+  .sidebar > details > summary h2 { font-size: .91rem; }
+  .sidebar > details[open] { padding-bottom: .65rem; }
+  .page-heading { display: block; margin: .35rem 0 1rem; }
+  .page-heading p { margin-top: .25rem; font-size: .88rem; }
+  .group-primary-actions { gap: .5rem; margin-top: .85rem; }
+  .group-primary-actions > .button { flex: 1 1 8rem; border-radius: 2rem; }
+  .group-primary-actions > .group-member-shortcut { display: none; }
+  .group-primary-actions > .settle-action {
+    background: transparent; color: #175947; border-color: #9eb9ae;
+  }
+  .group-primary-actions > .settle-action:hover { background: #e2f1ec; }
+  .overview {
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); align-items: center;
+    gap: .7rem; border-radius: 20px; padding: .9rem 1rem; background: var(--accent-soft);
+  }
+  .overview .balance-card, .overview .total-card { padding: 0; border: 0; border-radius: 0; background: none; }
+  .overview .balance-card::after { content: none; }
+  .overview .balance-card p, .overview .total-card p { color: var(--muted); font-size: .77rem; }
+  .overview .balance-card strong { color: var(--ink); font-size: clamp(1.45rem, 6vw, 2rem); }
+  .overview .balance-card span { color: var(--muted); }
+  .overview .balance-card--owed span { color: #17513b; }
+  .overview .balance-card--debt span { color: #742d36; }
+  .overview .total-card { padding-inline-start: .7rem; border-inline-start: 1px solid var(--line); }
+  .overview .total-card strong { font-size: clamp(1rem, 4vw, 1.4rem); }
+  .section-nav {
+    justify-content: space-between; gap: .15rem .5rem; padding: .35rem 0; margin: .3rem 0 0;
+  }
+  .section-nav a {
+    padding-inline: .1rem; background: none; border-radius: 0; font-size: .86rem;
+  }
+  .dashboard-grid, .dashboard-grid .main-stack, .dashboard-grid .side-stack { gap: 0; }
+  .dashboard[data-group-theme] .category.panel {
+    margin: 0; padding: .4rem 0; border: 0; border-top: 1px solid var(--line);
+    border-radius: 0; background: transparent;
+  }
+  .dashboard .category > summary h2 { font-size: 1.06rem; }
+  .dashboard .category .section-heading > span { display: none; }
+  .dashboard .activity-row summary { min-height: 48px; }
+  .dashboard .activity-filter a { display: inline-flex; align-items: center; min-height: 44px; }
+  .dashboard .activity-detail { padding-inline: .2rem; }
+  .dashboard .activity-icon { display: none; }
+  .dashboard .activity-row summary { grid-template-columns: minmax(0, 1fr) auto; }
+  .shopping-checkout { margin: 1rem; padding: 0; border: 0; border-radius: 0; background: transparent; }
+}

@@ -42,7 +42,8 @@
       {% set previous.day = day %}
     {% endif %}
     <li class="inbox-item{% if not item.is_read %} inbox-item-unread{% endif %}">
-      <span class="inbox-symbol" aria-hidden="true">{{ {'expense': '−', 'member': '·', 'request': '↗', 'payment': '✓'}[item.kind] }}</span>
+      <span class="inbox-symbol" aria-hidden="true">{{ {'expense': '−', 'member': '·', 'request': '↗', 'payment': '✓',
+        'expense_deleted': '−', 'payment_reverted': '↶'}.get(item.kind, '·') }}</span>
       <div class="inbox-content">
         <p>{{ item.message }}</p>
         <small>{{ item.group_name }} <span aria-hidden="true">·</span>

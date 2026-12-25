@@ -6,6 +6,7 @@
   <h2>{{ shopping.name }}</h2>
   <form method="post">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="checkout_version" value="{{ checkout_version }}">
     {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
     <label>Paid by <select name="payer_id">
       {% for member in members %}

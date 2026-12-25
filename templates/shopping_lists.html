@@ -10,9 +10,12 @@
     </form>
   </div>
 </dialog>
+<details class="panel category shopping-area" id="shopping" data-collapse="phone" open>
+  <summary><h2>Shopping lists</h2></summary>
+  <button class="button secondary" type="button" aria-haspopup="dialog" data-open-dialog="new-shopping-list">New list</button>
 {% for shopping in shopping_lists %}
-<section class="panel shopping-list">
-  <h2>{{ shopping.name }}</h2>
+<section class="shopping-list">
+  <h3>{{ shopping.name }}</h3>
   {% if shopping['items'] %}
     <ul>{% for item in shopping['items'] %}<li>{{ item.name }}</li>{% endfor %}</ul>
     <div class="page-actions">
@@ -38,4 +41,7 @@
     </form>
   </details>
 </section>
+{% else %}
+<p class="empty-note">No open shopping lists.</p>
 {% endfor %}
+</details>

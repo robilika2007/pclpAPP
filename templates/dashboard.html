@@ -87,22 +87,17 @@
           <p>{{ members | length }} {{ "member" if members | length == 1 else "members" }}
             <span aria-hidden="true">·</span> {{ expenses | length }} {{ "expense" if expenses | length == 1 else "expenses" }}</p>
         </div>
-        <div class="page-actions">
+        <div class="page-actions group-primary-actions">
+          <a class="button primary" href="#add-expense"><span aria-hidden="true">＋</span> Add expense</a>
           <button class="button settle-action" type="button" aria-haspopup="dialog"
             data-open-dialog="settle-up">Settle up</button>
           {% if group.can_manage %}
-            <a class="button secondary" href="#add-member">Add member</a>
-            <a class="button secondary" href="{{ url_for('share_invite', group_id=group.id) }}">Invite by link or QR</a>
+            <a class="button secondary group-member-shortcut" href="#add-member">Add member</a>
           {% endif %}
-          <button class="button secondary" type="button" data-open-dialog="new-shopping-list">Shopping list</button>
-          <a class="button primary" href="#add-expense"><span aria-hidden="true">＋</span> Add expense</a>
         </div>
       </div>
 
-      {% include "shopping_lists.html" %}
-      <details class="category overview-category" open>
-        <summary><h2>Group overview</h2></summary>
-      <section class="overview" aria-label="Group totals">
+      <section class="overview" aria-label="Group overview">
         {% set balance = balances[g.user.id] %}
         <div class="balance-card balance-card--{{ 'owed' if balance > 0 else 'debt' if balance < 0 else 'settled' }}">
           <p>Your net balance</p>
@@ -115,13 +110,11 @@
         </div>
       </section>
 
-      </details>
-
       <nav class="section-nav" aria-label="This group">
-        <a href="#activity">Activity</a>
         <a href="#balances">Balances</a>
-        <a href="#members">Members</a>
         <a href="#expense-calendar">Calendar</a>
+        <a href="#shopping">Shopping</a>
+        <a href="#members">Members</a>
       </nav>
 
       <div class="dashboard-grid">
@@ -156,6 +149,16 @@
                     <li><span>{{ "You" if share.user_id == g.user.id else usernames[share.user_id] }}</span><strong>{{ share.amount | ron }}</strong></li>
                   {% endfor %}
                 </ul>
+                {% if group.can_manage %}
+                  <details class="ledger-correction">
+                    <summary>Delete expense</summary>
+                    <form method="post" action="{{ url_for('delete_expense', group_id=group.id, expense_id=expense.id) }}">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                      <p>Remove this expense from the group’s totals and balances?</p>
+                      <button class="button danger" type="submit">Confirm deletion</button>
+                    </form>
+                  </details>
+                {% endif %}
               </div>
             </details>
           {% else %}
@@ -179,12 +182,26 @@
             {% endfor %}
           </ul>
           {% if payments %}
-            <details class="payment-history">
+            <details class="payment-history" id="recorded-payments">
               <summary>Recorded payments ({{ payments | length }})</summary>
               <ul class="flat-list" data-paged-list="recorded payments">
                 {% for payment in payments %}
-                  <li><span>{{ usernames[payment.sender_id] }} → {{ usernames[payment.recipient_id] }}<br>
-                    <small>{{ payment.payment_date }}</small></span><strong>{{ payment.amount | ron }}</strong></li>
+                  <li class="payment-entry">
+                    <span>{{ usernames[payment.sender_id] }} → {{ usernames[payment.recipient_id] }}<br>
+                      <small>{{ payment.payment_date }}{% if payment.reverted_at is not none %} · Reverted{% endif %}</small>
+                    </span>
+                    <strong>{% if payment.reverted_at is not none %}<s>{{ payment.amount | ron }}</s>{% else %}{{ payment.amount | ron }}{% endif %}</strong>
+                    {% if group.can_manage and payment.reverted_at is none %}
+                      <details class="ledger-correction">
+                        <summary>Revert payment</summary>
+                        <form method="post" action="{{ url_for('revert_payment', group_id=group.id, payment_id=payment.id) }}">
+                          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                          <p>Undo this payment in the ledger? This won’t refund money already sent.</p>
+                          <button class="button danger" type="submit">Confirm reversal</button>
+                        </form>
+                      </details>
+                    {% endif %}
+                  </li>
                 {% endfor %}
               </ul>
             </details>
@@ -210,6 +227,7 @@
             {% endfor %}
           </ul>
           {% if group.can_manage %}
+            <a class="button secondary" href="{{ url_for('share_invite', group_id=group.id) }}">Invite by link or QR</a>
             <form id="add-member" method="post" action="{{ url_for('add_member', group_id=group.id) }}">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <label>Existing username <input name="username" maxlength="30" required></label>
@@ -288,6 +306,7 @@
           </div>
           </dialog>
       {% include "expense_calendar.html" %}
+      {% include "shopping_lists.html" %}
       <script src="{{ url_for('static', filename='expense-form.js') }}" defer></script>
       <script src="{{ url_for('static', filename='dialogs.js') }}" defer></script>
     {% endif %}
