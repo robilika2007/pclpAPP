@@ -43,6 +43,54 @@ class AppTests(unittest.TestCase):
                          rf'<p>Your net balance</p>\s*<strong>{re.escape(amount)}</strong>\s*'
                          rf'<span>{re.escape(label)}</span>')
 
+    def test_group_invite_survives_registration_and_requires_confirmation(self):
+        self.register(self.alice, "alice")
+        created = self.post(self.alice, "/groups", name="Trip")
+        group_id = int(created.location.split("group=")[1])
+        share_path = f"/groups/{group_id}/invite"
+        share = self.alice.get(share_path).get_data(as_text=True)
+        self.assertIn("<svg", share)
+        path = re.search(r'value="http://localhost(/invite/[^"]+)"', share)[1]
+        self.assertEqual(self.bob.get(path).location, "/login")
+        self.bob.get("/register")
+        registered = self.post(self.bob, "/register", username="bob", password="test-password-123")
+        self.assertEqual(registered.location, path)
+        self.assertIn(b"Join Trip?", self.bob.get(path).data)
+        self.assertEqual(self.bob.get(share_path).status_code, 404)
+        self.assertEqual(self.bob.post(path).status_code, 400)
+        for _ in range(2):
+            self.assertEqual(self.post(self.bob, path).location, f"/index.html/id=2?group={group_id}")
+        self.assertEqual(self.bob.get(share_path).status_code, 403)
+        self.assertEqual(self.bob.get(path + "invalid").status_code, 404)
+
+    def test_promote_leave_and_rejoin(self):
+        alice, bob, group = self.group_with_bob()
+        base = f"/groups/{group}"
+        self.assertEqual(self.post(self.bob, f"{base}/members/{bob}/admin").status_code, 403)
+        promoted = self.post(self.alice, f"{base}/members/{bob}/admin")
+        self.assertEqual(promoted.status_code, 302)
+        self.assertIn(b"bob is now a group admin.", self.alice.get(promoted.location).data)
+        self.assertIn(b"Copy invite link", self.bob.get(base + "/invite").data)
+        self.post(self.bob, base + "/leave")
+        self.assertEqual(self.bob.get(base + "/invite").status_code, 404)
+        self.post(self.alice, base + "/members", username="bob")
+        self.assertEqual(self.bob.get(base + "/invite").status_code, 403)
+        self.post(self.alice, base + "/leave")
+        self.assertEqual(self.bob.get(base + "/invite").status_code, 200)
+
+    def test_group_order_is_personal_and_requires_current_memberships(self):
+        alice, bob, trip = self.group_with_bob()
+        created = self.post(self.alice, "/groups", name="Weekend")
+        weekend = int(created.location.split("group=")[1])
+        self.post(self.alice, f"/groups/{weekend}/members", username="bob")
+        self.post(self.alice, "/groups/order", group_id=[str(trip), str(weekend)])
+        self.post(self.alice, "/groups/order", group_id=[str(weekend), "999"])
+        for client, user, first, second in (
+            (self.alice, alice, trip, weekend), (self.bob, bob, weekend, trip),
+        ):
+            page = client.get(f"/index.html/id={user}").get_data(as_text=True)
+            self.assertLess(page.index(f"?group={first}"), page.index(f"?group={second}"))
+
     def group_with_bob(self):
         alice_id = self.register(self.alice, "alice")
         bob_id = self.register(self.bob, "bob")

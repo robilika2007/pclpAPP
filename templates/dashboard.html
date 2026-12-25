@@ -6,7 +6,7 @@
     <details class="category"{% if group %} data-collapse="tablet"{% endif %} open><summary><h2>Your groups</h2></summary>
     {% if groups %}
       <nav class="group-nav" aria-label="Your groups" data-paged-list="groups">
-        {% for item in groups | reverse %}
+        {% for item in groups %}
           <a href="{{ url_for('dashboard', user_id=g.user.id, group=item.id) }}"
             {% if group and group.id == item.id %}aria-current="page"{% endif %}>
             <span class="group-mark" aria-hidden="true">{{ item.name[0] | upper }}</span>
@@ -14,6 +14,35 @@
           </a>
         {% endfor %}
       </nav>
+      <details class="group-action">
+        <summary>Edit groups</summary>
+        <form id="group-order" method="post" action="{{ url_for('save_group_order', group=group.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        </form>
+        <ol id="group-editor">
+          {% for item in groups %}
+            <li>
+              <input type="hidden" form="group-order" name="group_id" value="{{ item.id }}">
+              <div class="group-edit-row">
+                <span class="group-drag" data-drag aria-hidden="true">⠿</span>
+                <strong>{{ item.name }}</strong>
+                <button type="button" class="button secondary" data-move="up" aria-label="Move {{ item.name }} up">↑</button>
+                <button type="button" class="button secondary" data-move="down" aria-label="Move {{ item.name }} down">↓</button>
+              </div>
+              <details class="group-action">
+                <summary>Leave group</summary>
+                <form method="post" action="{{ url_for('leave_group', group_id=item.id) }}">
+                  <p>Leave {{ item.name }}? Past expenses and payments will stay in the ledger. If you own the group, a remaining member will take over.</p>
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <button class="button secondary" type="submit">Confirm leave</button>
+                </form>
+              </details>
+            </li>
+          {% endfor %}
+        </ol>
+        <button type="submit" class="button primary" form="group-order">Save group order</button>
+        <script defer src="{{ url_for('static', filename='group-order.js') }}"></script>
+      </details>
     {% endif %}
     <details class="group-action" {% if not groups %}open{% endif %}>
       <summary>New group</summary>
@@ -45,8 +74,9 @@
         <div class="page-actions">
           <button class="button settle-action" type="button" aria-haspopup="dialog"
             data-open-dialog="settle-up">Settle up</button>
-          {% if group.owner_id == g.user.id %}
+          {% if group.can_manage %}
             <a class="button secondary" href="#add-member">Add member</a>
+            <a class="button secondary" href="{{ url_for('share_invite', group_id=group.id) }}">Invite by link or QR</a>
           {% endif %}
           <button class="button secondary" type="button" data-open-dialog="new-shopping-list">Shopping list</button>
           <a class="button primary" href="#add-expense"><span aria-hidden="true">＋</span> Add expense</a>
@@ -153,10 +183,17 @@
           <ul class="flat-list member-list" data-paged-list="members">
             {% for member in members %}
               <li><span>{{ member.display_name or member.username }}{{ " (you)" if member.id == g.user.id else "" }}</span>
-                {% if member.id == group.owner_id %}<span class="muted">Owner</span>{% endif %}</li>
+                {% if member.id == group.owner_id %}<span class="muted">Owner</span>
+                {% elif member.role == 'admin' %}<span class="muted">Admin</span>
+                {% elif group.can_manage %}
+                  <form method="post" action="{{ url_for('promote_member', group_id=group.id, user_id=member.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <button class="button secondary" type="submit" aria-label="Make {{ member.username }} admin">Make admin</button>
+                  </form>
+                {% endif %}</li>
             {% endfor %}
           </ul>
-          {% if group.owner_id == g.user.id %}
+          {% if group.can_manage %}
             <form id="add-member" method="post" action="{{ url_for('add_member', group_id=group.id) }}">
               <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
               <label>Existing username <input name="username" maxlength="30" required></label>

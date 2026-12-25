@@ -2,6 +2,7 @@ import os
 import re
 import secrets
 import sqlite3
+from collections import defaultdict
 from calendar import Calendar
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -9,7 +10,8 @@ from zoneinfo import ZoneInfo
 from flask import Flask, abort, flash, g, make_response, redirect, render_template, request, session, url_for
 
 from flask.sessions import SecureCookieSessionInterface
-from itsdangerous import BadSignature
+import segno
+from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from auth_security import AUTH_WINDOW, PASSWORD_MAX, PASSWORD_MIN, hash_password, password_matches, reserve_auth_attempt
 from createDB import DATABASE_PATH, create_database, open_database
@@ -112,6 +114,10 @@ def check_session():
         if g.user is not None:
             return None
         session.clear()
+    if request.endpoint == "join_invite" and request.method == "GET":
+        token = request.view_args["token"]
+        invited_group(token)
+        session["pending_invite"] = token
     return redirect(url_for("login"))
 
 
@@ -182,11 +188,14 @@ def auth_page(mode, username="", error=None, status=200):
 
 
 def start_session(user_id):
+    pending_invite = session.get("pending_invite")
     session.clear()
     session.permanent = True
     if request.form.get("remember_device") == "yes":
         session["remember_device"] = True
     session["user_id"] = user_id
+    if pending_invite:
+        return redirect(url_for("join_invite", token=pending_invite))
     return redirect(url_for("dashboard", user_id=user_id))
 
 
@@ -354,10 +363,12 @@ def home():
 def group_for_user(group_id):
     if not 1 <= group_id <= 2**63 - 1:
         abort(404)
+    if request.method == "POST" and not db().in_transaction:
+        db().execute("BEGIN IMMEDIATE")
     group = db().execute(
-        """SELECT groups.* FROM groups
+        """SELECT groups.*, (owner_id = user_id OR role = 'admin') AS can_manage FROM groups
            JOIN group_members ON group_members.group_id = groups.id
-           WHERE groups.id = ? AND group_members.user_id = ?""",
+           WHERE groups.id = ? AND group_members.user_id = ? AND role != 'left'""",
         (group_id, g.user["id"]),
     ).fetchone()
     if group is None:
@@ -375,7 +386,7 @@ def create_group():
         group_id = connection.execute(
             "INSERT INTO groups (name, owner_id) VALUES (?, ?)", (name, g.user["id"])
         ).lastrowid
-        connection.execute("INSERT INTO group_members VALUES (?, ?)", (group_id, g.user["id"]))
+        connection.execute("INSERT INTO group_members(group_id, user_id) VALUES (?, ?)", (group_id, g.user["id"]))
     return group_redirect(group_id)
 
 
@@ -386,7 +397,7 @@ def group_redirect(group_id):
 @app.post("/groups/<int:group_id>/members")
 def add_member(group_id):
     group = group_for_user(group_id)
-    if group["owner_id"] != g.user["id"]:
+    if not group["can_manage"]:
         abort(403)
     username = request.form.get("username", "").strip()
     user = db().execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
@@ -394,18 +405,131 @@ def add_member(group_id):
         flash("No account has that username.")
     else:
         with db() as connection:
-            added = connection.execute(
-                "INSERT OR IGNORE INTO group_members VALUES (?, ?)", (group_id, user["id"])
-            ).rowcount
+            added = activate_member(group_id, user["id"])
         flash("Member added." if added else "That user is already a member.")
     return group_redirect(group_id)
+
+
+def activate_member(group_id, user_id):
+    return db().execute(
+        """INSERT INTO group_members(group_id, user_id) VALUES (?, ?)
+           ON CONFLICT(group_id, user_id) DO UPDATE SET role = 'member' WHERE role = 'left'""",
+        (group_id, user_id),
+    ).rowcount
+
+
+@app.post("/groups/<int:group_id>/members/<int:user_id>/admin")
+def promote_member(group_id, user_id):
+    with db() as connection:
+        group = group_for_user(group_id)
+        if not group["can_manage"]:
+            abort(403)
+        if not 1 <= user_id <= 2**63 - 1 or not connection.execute(
+            "UPDATE group_members SET role = 'admin' WHERE group_id = ? AND user_id = ? AND role != 'left'",
+            (group_id, user_id),
+        ).rowcount:
+            abort(404)
+        member = connection.execute(
+            "SELECT display_name, username FROM users WHERE id = ?", (user_id,),
+        ).fetchone()
+    flash(f"{member['display_name'] or member['username']} is now a group admin.")
+    return group_redirect(group_id)
+
+
+@app.post("/groups/<int:group_id>/leave")
+def leave_group(group_id):
+    user_id = g.user["id"]
+    with db() as connection:
+        group = group_for_user(group_id)
+        balances = calculate_balances(members_of(group_id), *group_activity(group_id))
+        if balances[user_id]:
+            flash("Settle your balance before leaving this group.")
+            return group_redirect(group_id)
+        if connection.execute(
+            """SELECT 1 FROM shopping_items JOIN shopping_lists ON list_id = shopping_lists.id
+               WHERE group_id = ? AND requester_id = ? AND expense_id IS NULL LIMIT 1""",
+            (group_id, user_id),
+        ).fetchone():
+            flash("Check out your outstanding shopping items before leaving.")
+            return group_redirect(group_id)
+        connection.execute("UPDATE group_members SET role = 'left', sort_order = NULL WHERE group_id = ? AND user_id = ?",
+                           (group_id, user_id))
+        if group["owner_id"] == user_id:
+            successor = connection.execute(
+                """SELECT user_id FROM group_members WHERE group_id = ? AND role != 'left'
+                   ORDER BY (role = 'admin') DESC, user_id LIMIT 1""", (group_id,),
+            ).fetchone()
+            if successor:
+                connection.execute("UPDATE groups SET owner_id = ? WHERE id = ?", (successor[0], group_id))
+    flash("You left the group.")
+    return redirect(url_for("home"))
+
+
+@app.post("/groups/order")
+def save_group_order():
+    user_id = g.user["id"]
+    submitted = request.form.getlist("group_id")
+    with db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        allowed = {str(row["group_id"]): row["group_id"] for row in connection.execute(
+            "SELECT group_id FROM group_members WHERE user_id = ? AND role != 'left'", (user_id,),
+        )}
+        if len(submitted) != len(allowed) or set(submitted) != set(allowed):
+            flash("Your groups have changed. Reopen Edit groups and try again.")
+        else:
+            connection.executemany(
+                "UPDATE group_members SET sort_order = ? WHERE user_id = ? AND group_id = ?",
+                [(position, user_id, allowed[group_id]) for position, group_id in enumerate(submitted)],
+            )
+            flash("Group order saved.")
+    selected = allowed.get(request.args.get("group"))
+    return group_redirect(selected) if selected is not None else redirect(url_for("home"))
+
+
+def invite_serializer():
+    return URLSafeTimedSerializer(app.secret_key, salt="group-invite-v1")
+
+
+def invited_group(token):
+    try:
+        group_id = invite_serializer().loads(token, max_age=7 * 24 * 3600)
+    except BadSignature:
+        abort(404)
+    group = db().execute("SELECT id, name FROM groups WHERE id = ? AND EXISTS (SELECT 1 FROM group_members WHERE group_id = groups.id AND role != 'left')", (group_id,)).fetchone()
+    if group is None:
+        abort(404)
+    return group
+
+
+@app.get("/groups/<int:group_id>/invite")
+def share_invite(group_id):
+    group = group_for_user(group_id)
+    if not group["can_manage"]:
+        abort(403)
+    token = invite_serializer().dumps(group_id)
+    link = url_for("join_invite", token=token, _external=True,
+                   _scheme="https" if app.config["SESSION_COOKIE_SECURE"] else request.scheme)
+    qr = segno.make_qr(link).svg_inline(scale=4, light="white")
+    return render_template("invite.html", group=group, link=link, qr=qr)
+
+
+@app.route("/invite/<token>", methods=["GET", "POST"])
+def join_invite(token):
+    if request.method == "POST":
+        db().execute("BEGIN IMMEDIATE")
+    group = invited_group(token)
+    if request.method == "POST":
+        with db() as connection:
+            activate_member(group["id"], g.user["id"])
+        return group_redirect(group["id"])
+    return render_template("invite.html", group=group)
 
 
 def members_of(group_id):
     return db().execute(
         """SELECT users.id, users.username FROM group_members
            JOIN users ON users.id = group_members.user_id
-           WHERE group_id = ? ORDER BY users.username, users.id""",
+           WHERE group_id = ? AND role != 'left' ORDER BY users.username, users.id""",
         (group_id,),
     ).fetchall()
 
@@ -498,7 +622,6 @@ def add_expense(group_id):
         return dashboard_page(g.user["id"], group_id, request.form, str(error)), 422
 
     with db() as connection:
-        connection.execute("BEGIN IMMEDIATE")
         if connection.execute(
             "SELECT 1 FROM expense_submissions WHERE token = ?", (submission_key,)
         ).fetchone():
@@ -567,7 +690,6 @@ def add_shopping_item(group_id, list_id):
     name = request.form.get("name", "").strip()
     requester = request.form.get("requester_id", type=int)
     with db() as connection:
-        connection.execute("BEGIN IMMEDIATE")
         shopping = shopping_list_for_group(group_id, list_id)
         if shopping["expense_id"] is not None:
             flash("This shopping list has already been checked out.")
@@ -583,7 +705,8 @@ def add_shopping_item(group_id, list_id):
 def shopping_checkout(group_id, list_id):
     group_for_user(group_id)
     with db() as connection:
-        connection.execute("BEGIN IMMEDIATE" if request.method == "POST" else "BEGIN")
+        if not connection.in_transaction:
+            connection.execute("BEGIN")
         shopping = shopping_list_for_group(group_id, list_id)
         if shopping["expense_id"] is not None:
             flash("This shopping list has already been checked out.")
@@ -656,7 +779,7 @@ def group_activity(group_id):
 
 
 def calculate_balances(members, expenses, shares_by_expense, payments):
-    balances = {member["id"]: 0 for member in members}
+    balances = defaultdict(int, {member["id"]: 0 for member in members})
     for expense in expenses:
         balances[expense["payer_id"]] += expense["amount"]
         for share in shares_by_expense[expense["id"]]:
@@ -717,7 +840,6 @@ def record_payment(group_id):
         return group_redirect(group_id)
     with db() as connection:
         # Keep the check and insert together if two people submit at once.
-        connection.execute("BEGIN IMMEDIATE")
         expenses, shares, payments = group_activity(group_id)
         balances = calculate_balances(members_of(group_id), expenses, shares, payments)
         due = next((value for payer, payee, value in suggested_transfers(balances)
@@ -796,23 +918,25 @@ def expense_calendar(expenses, shares, user_id, selected_month, current_date):
 
 def dashboard_page(user_id, group_id, expense_form=None, expense_error=None):
     # Keep group membership and activity queries on the same SQLite snapshot.
-    db().execute("BEGIN")
+    if not db().in_transaction:
+        db().execute("BEGIN")
     groups = db().execute(
-        """SELECT groups.id, groups.name FROM groups
+        """SELECT groups.id, groups.name, sort_order FROM groups
            JOIN group_members ON group_members.group_id = groups.id
-           WHERE group_members.user_id = ? ORDER BY groups.id""",
+           WHERE group_members.user_id = ? AND role != 'left'
+           ORDER BY sort_order IS NULL, sort_order, groups.id DESC""",
         (user_id,),
     ).fetchall()
 
     if group_id is None and groups:
-        group_id = groups[0]["id"]
+        group_id = groups[0]["id"] if groups[0]["sort_order"] is not None else groups[-1]["id"]
     if group_id is None:
         return render_template("dashboard.html", groups=groups)
 
     group = group_for_user(group_id)
     members = db().execute(
         """SELECT users.id, users.username, users.display_name, users.email, users.phone,
-                  users.full_name, users.iban, users.revolut_username, users.revolut_link
+                  role, users.full_name, users.iban, users.revolut_username, users.revolut_link
            FROM group_members JOIN users ON users.id = group_members.user_id
            WHERE group_id = ? ORDER BY users.username, users.id""",
         (group_id,),
@@ -824,7 +948,7 @@ def dashboard_page(user_id, group_id, expense_form=None, expense_error=None):
         groups=groups,
         shopping_lists=open_shopping_lists(group_id),
         group=group,
-        members=members,
+        members=[member for member in members if member["role"] != "left"],
         usernames={member["id"]: member["display_name"] or member["username"] for member in members},
         expenses=expenses,
         shares=shares,

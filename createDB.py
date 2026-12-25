@@ -112,6 +112,11 @@ def create_database(path=DATABASE_PATH):
         connection.executescript(SCHEMA)
         # Keep databases created by older versions usable without a destructive
         # reset. SQLite does not support IF NOT EXISTS for ADD COLUMN.
+        membership_columns = {row[1] for row in connection.execute("PRAGMA table_info(group_members)")}
+        if "role" not in membership_columns:
+            connection.execute("ALTER TABLE group_members ADD COLUMN role TEXT NOT NULL DEFAULT 'member'")
+        if "sort_order" not in membership_columns:
+            connection.execute("ALTER TABLE group_members ADD COLUMN sort_order INTEGER")
         columns = {row[1] for row in connection.execute("PRAGMA table_info(users)")}
         profile_columns = {
             "email": "TEXT NOT NULL DEFAULT ''",

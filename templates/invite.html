@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Group invitation · Split Ledger{% endblock %}
+{% block main %}
+<main class="single-panel">
+  <section class="panel">
+    {% if link %}
+      <h1>Invite people to {{ group.name }}</h1>
+      <p>Share this link or scan the code. Anyone with it can join for the next seven days.</p>
+      <div role="img" aria-label="QR code for the invitation">{{ qr | safe }}</div>
+      <label>Invitation link <input id="invite-link" type="url" readonly value="{{ link }}"></label>
+      <button id="copy-invite" class="button primary" type="button">Copy invite link</button>
+      <span id="copy-status" role="status"></span>
+      <script defer src="{{ url_for('static', filename='copy-invite.js') }}"></script>
+      <a class="button secondary" href="{{ url_for('dashboard', user_id=g.user.id, group=group.id) }}">Back to group</a>
+    {% else %}
+      <h1>Join {{ group.name }}?</h1>
+      <form method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button class="button primary" type="submit">Join group</button>
+        <a class="button secondary" href="{{ url_for('home') }}">Cancel</a>
+      </form>
+    {% endif %}
+  </section>
+</main>
+{% endblock %}
