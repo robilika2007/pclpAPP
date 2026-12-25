@@ -36,11 +36,10 @@
     </div>
   </dialog>
 {% endmacro %}
-<details open data-collapse="phone" class="panel expense-calendar category" id="expense-calendar" aria-labelledby="expense-calendar-title">
-  <summary class="section-heading">
+<section class="group-section expense-calendar" id="expense-calendar" data-group-section aria-labelledby="expense-calendar-title">
+  <div class="group-section-heading">
     <h2 id="expense-calendar-title">Expense calendar</h2>
-    <span>Last 5 days</span>
-  </summary>
+  </div>
   <ol class="calendar-strip" aria-label="Expenses over the last five days">
     {% for day, day_expenses in calendar.recent.items() %}
       <li class="calendar-strip-day{% if day == calendar.today %} calendar-strip-today{% endif %}">
@@ -143,4 +142,4 @@
         </div>
       </dialog>
   {% endfor %}
-</details>
+</section>

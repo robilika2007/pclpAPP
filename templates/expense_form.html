@@ -1,5 +1,10 @@
-<details class="panel expense-form category" id="add-expense" data-collapse="tablet" open>
-  <summary><h2>Add an expense</h2></summary>
+<dialog class="dashboard-dialog expense-form" id="add-expense" aria-labelledby="add-expense-title"
+  {% if expense_error %}data-show-on-load{% endif %}>
+  <div class="dialog-card">
+  <div class="section-heading">
+    <h2 id="add-expense-title">Add expense</h2>
+    <button class="button secondary" type="button" data-close-dialog>Close</button>
+  </div>
   {% if expense_error %}
     <p class="notice error" id="expense-error" role="alert" tabindex="-1" autofocus>{{ expense_error }}</p>
   {% endif %}
@@ -11,7 +16,8 @@
     <input type="hidden" name="submission" value="{{ submission }}">
     <input type="hidden" name="participants_present" value="1">
     <label>Expense name
-      <input name="name" maxlength="100" placeholder="e.g. Dinner" value="{{ expense_form.get('name', '') }}" required>
+      <input name="name" maxlength="100" placeholder="e.g. Dinner" value="{{ expense_form.get('name', '') }}"
+        {% if not expense_error %}data-dialog-initial-focus{% endif %} required>
     </label>
     <div class="field-grid">
       <label>Total (RON)
@@ -70,4 +76,5 @@
     </label>
     <button class="button primary wide" type="submit">Save expense</button>
   </form>
-</details>
+  </div>
+</dialog>

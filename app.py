@@ -587,7 +587,7 @@ def add_member(group_id):
         with db() as connection:
             added = activate_member(group_id, user["id"], joined=False)
         flash("Member added." if added else "That user is already a member.")
-    return group_redirect(group_id)
+    return group_redirect(group_id, "members")
 
 
 def activate_member(group_id, user_id, *, joined):
@@ -626,7 +626,7 @@ def promote_member(group_id, user_id):
         ).fetchone()
         notify(connection, group_id, (user_id,), "member", f"{actor_name()} made you a group admin.")
     flash(f"{member['display_name'] or member['username']} is now a group admin.")
-    return group_redirect(group_id)
+    return group_redirect(group_id, "members")
 
 
 @app.post("/groups/<int:group_id>/leave")
@@ -870,7 +870,7 @@ def create_shopping_list(group_id):
     else:
         with db() as connection:
             connection.execute("INSERT INTO shopping_lists(group_id, name) VALUES (?, ?)", (group_id, name))
-    return group_redirect(group_id)
+    return group_redirect(group_id, "shopping")
 
 
 def shopping_list_for_group(group_id, list_id):
@@ -896,7 +896,7 @@ def add_shopping_item(group_id, list_id):
         else:
             connection.execute("INSERT INTO shopping_items(list_id, requester_id, name) VALUES (?, ?, ?)",
                                (list_id, requester, name))
-    return group_redirect(group_id)
+    return group_redirect(group_id, "shopping")
 
 
 @app.route("/groups/<int:group_id>/shopping/<int:list_id>/checkout", methods=["GET", "POST"])
@@ -908,14 +908,14 @@ def shopping_checkout(group_id, list_id):
         shopping = shopping_list_for_group(group_id, list_id)
         if shopping["expense_id"] is not None:
             flash("This shopping list has already been checked out.")
-            return group_redirect(group_id)
+            return group_redirect(group_id, "shopping")
         items = connection.execute(
             """SELECT i.*, u.username FROM shopping_items i JOIN users u ON u.id = i.requester_id
                WHERE i.list_id = ? ORDER BY i.id""", (list_id,)
         ).fetchall()
         if not items:
             flash("Add an item before finishing shopping.")
-            return group_redirect(group_id)
+            return group_redirect(group_id, "shopping")
         checkout_version = connection.execute(
             "SELECT COALESCE(MAX(expense_id), 0) FROM expense_deletions WHERE shopping_list_id = ?", (list_id,),
         ).fetchone()[0]
@@ -1158,7 +1158,8 @@ def delete_expense(group_id, expense_id):
                            (expense_id, g.user["id"], int(time.time()), shopping_list))
         notify(connection, group_id, affected & active, "expense_deleted",
                f"{actor_name()} deleted “{expense['name']}” ({format_ron(expense['amount'])}).")
-    flash("Expense deleted. The shopping list is open again." if shopping_list is not None else "Expense deleted.")
+    flash("Expense deleted. The shopping list is open again." if shopping_list is not None else "Expense deleted.",
+          "correction")
     return group_redirect(group_id, "shopping" if shopping_list is not None else "activity")
 
 
@@ -1182,7 +1183,7 @@ def revert_payment(group_id, payment_id):
                            (payment_id, g.user["id"], int(time.time())))
         notify(connection, group_id, affected, "payment_reverted",
                f"{actor_name()} reverted a recorded payment of {format_ron(payment['amount'])}.")
-    flash("Payment reverted in the ledger. No money was transferred.")
+    flash("Payment reverted in the ledger. No money was transferred.", "correction")
     return group_redirect(group_id, "recorded-payments")
 
 

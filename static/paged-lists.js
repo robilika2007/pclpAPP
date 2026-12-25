@@ -39,7 +39,10 @@ for (const [index, list] of [...document.querySelectorAll("[data-paged-list]")].
   more.addEventListener("click", () => {
     const firstNewItem = items[visible];
     const next = Math.min(visible + pageSize, items.length);
-    for (const item of items.slice(visible, next)) item.hidden = false;
+    for (const item of items.slice(visible, next)) {
+      item.classList.add("list-reveal");
+      item.hidden = false;
+    }
     visible = next;
     const focusable = "a[href], button, summary";
     const focusTarget = firstNewItem.matches(focusable)

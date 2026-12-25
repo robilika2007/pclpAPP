@@ -2,12 +2,16 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <link rel="manifest" href="{{ url_for('static', filename='app.webmanifest') }}">
   <link rel="apple-touch-icon" href="{{ url_for('static', filename='icon-180.png') }}">
   <script defer src="{{ url_for('static', filename='install.js') }}"></script>
   <title>{% block title %}Split Ledger{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='styles.css') }}">
+  {% if g.user %}
+    <link rel="stylesheet" media="(prefers-reduced-motion: no-preference)"
+      href="{{ url_for('static', filename='page-motion.css') }}">
+  {% endif %}
 </head>
 <body>
   <header class="topbar">
@@ -21,8 +25,20 @@
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
           <span class="avatar" aria-hidden="true">{{ g.user.username[0] | upper }}</span>
           <a class="account-name" href="{{ url_for('profile') }}">{{ g.user.display_name or g.user.username }}</a>
-          <a class="button secondary" href="{{ url_for('profile') }}">Profile</a>
-          <button class="button secondary" type="submit">Log out</button>
+          <a class="button secondary account-action" href="{{ url_for('profile') }}" aria-label="Profile" title="Profile">
+            <svg class="account-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="8" r="3.2"/><path d="M5 20v-1a7 5 0 0 1 14 0v1"/>
+            </svg>
+            <span class="account-label">Profile</span>
+          </a>
+          <button class="button secondary account-action" type="submit" aria-label="Log out" title="Log out">
+            <svg class="account-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10 4H5v16h5m5-12 4 4-4 4m4-4H9"/>
+            </svg>
+            <span class="account-label">Log out</span>
+          </button>
           <a class="button secondary inbox-link" href="{{ url_for('notifications') }}"
             {% if request.endpoint == 'notifications' %}aria-current="page"{% endif %}
             aria-label="Notifications{% if unread_notifications %}, {{ unread_notifications }} unread{% endif %}"
