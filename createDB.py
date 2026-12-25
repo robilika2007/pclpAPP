@@ -98,6 +98,20 @@ CREATE TABLE IF NOT EXISTS payments (
 CREATE INDEX IF NOT EXISTS expenses_by_group ON expenses(group_id, expense_date, id);
 CREATE INDEX IF NOT EXISTS payments_by_group ON payments(group_id, id);
 
+-- Keep the original financial records and expense submission keys intact.
+CREATE TABLE IF NOT EXISTS expense_deletions (
+    expense_id INTEGER PRIMARY KEY REFERENCES expenses(id),
+    admin_id INTEGER NOT NULL REFERENCES users(id),
+    deleted_at INTEGER NOT NULL,
+    shopping_list_id INTEGER REFERENCES shopping_lists(id)
+);
+CREATE INDEX IF NOT EXISTS expense_deletions_by_list ON expense_deletions(shopping_list_id, expense_id);
+CREATE TABLE IF NOT EXISTS payment_reversals (
+    payment_id INTEGER PRIMARY KEY REFERENCES payments(id),
+    admin_id INTEGER NOT NULL REFERENCES users(id),
+    reverted_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS notifications (
     id INTEGER PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id),

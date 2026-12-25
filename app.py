@@ -429,8 +429,8 @@ def create_group():
     return group_redirect(group_id)
 
 
-def group_redirect(group_id):
-    return redirect(url_for("dashboard", user_id=g.user["id"], group=group_id))
+def group_redirect(group_id, anchor=None):
+    return redirect(url_for("dashboard", user_id=g.user["id"], group=group_id, _anchor=anchor))
 
 
 def notify(connection, group_id, recipients, kind, message):
@@ -508,7 +508,8 @@ def open_notification(notification_id):
     return redirect(url_for(
         "dashboard", user_id=g.user["id"], group=notice["group_id"],
         settle=1 if notice["kind"] == "request" else None,
-        _anchor={"payment": "balances", "expense": "expense-calendar"}.get(notice["kind"]),
+        _anchor={"payment": "balances", "expense": "expense-calendar",
+                 "expense_deleted": "activity", "payment_reverted": "recorded-payments"}.get(notice["kind"]),
     ))
 
 
@@ -915,9 +916,15 @@ def shopping_checkout(group_id, list_id):
         if not items:
             flash("Add an item before finishing shopping.")
             return group_redirect(group_id)
+        checkout_version = connection.execute(
+            "SELECT COALESCE(MAX(expense_id), 0) FROM expense_deletions WHERE shopping_list_id = ?", (list_id,),
+        ).fetchone()[0]
         members = members_of(group_id)
         error = None
         if request.method == "POST":
+            if request.form.get("checkout_version", "0") != str(checkout_version):
+                flash("This shopping list was reopened. Review the items and enter the prices again.")
+                return group_redirect(group_id, "shopping")
             payer = request.form.get("payer_id", type=int)
             shares = {}
             lines = []
@@ -952,25 +959,28 @@ def shopping_checkout(group_id, list_id):
                 flash("Shopping expense saved.")
                 return group_redirect(group_id)
         return render_template("shopping_checkout.html", group=group, shopping=shopping, items=items, members=members,
-                               error=error), 422 if error else 200
+                               checkout_version=checkout_version, error=error), 422 if error else 200
 
 
 def group_activity(group_id):
     expenses = db().execute(
-        "SELECT * FROM expenses WHERE group_id = ? ORDER BY expense_date DESC, id DESC",
+        """SELECT e.* FROM expenses e LEFT JOIN expense_deletions d ON d.expense_id = e.id
+           WHERE e.group_id = ? AND d.expense_id IS NULL ORDER BY e.expense_date DESC, e.id DESC""",
         (group_id,),
     ).fetchall()
     shares = db().execute(
         """SELECT expense_shares.* FROM expense_shares
            JOIN expenses ON expenses.id = expense_shares.expense_id
-           WHERE expenses.group_id = ? ORDER BY expense_shares.user_id""",
+           LEFT JOIN expense_deletions d ON d.expense_id = expenses.id
+           WHERE expenses.group_id = ? AND d.expense_id IS NULL ORDER BY expense_shares.user_id""",
         (group_id,),
     ).fetchall()
     shares_by_expense = {expense["id"]: [] for expense in expenses}
     for share in shares:
         shares_by_expense[share["expense_id"]].append(share)
     payments = db().execute(
-        "SELECT * FROM payments WHERE group_id = ? ORDER BY id DESC", (group_id,)
+        """SELECT p.*, r.reverted_at FROM payments p LEFT JOIN payment_reversals r ON r.payment_id = p.id
+           WHERE p.group_id = ? ORDER BY p.id DESC""", (group_id,)
     ).fetchall()
     return expenses, shares_by_expense, payments
 
@@ -982,6 +992,8 @@ def calculate_balances(members, expenses, shares_by_expense, payments):
         for share in shares_by_expense[expense["id"]]:
             balances[share["user_id"]] -= share["amount"]
     for payment in payments:
+        if payment["reverted_at"] is not None:
+            continue
         balances[payment["sender_id"]] += payment["amount"]
         balances[payment["recipient_id"]] -= payment["amount"]
     return balances
@@ -1015,8 +1027,11 @@ def suggested_transfers(balances):
     return transfers
 
 
-def latest_payment_id(payments, sender):
-    return next((payment["id"] for payment in payments if payment["sender_id"] == sender), 0)
+def payment_version(payments, sender):
+    sent = [payment for payment in payments if payment["sender_id"] == sender]
+    latest = sent[0]["id"] if sent else 0
+    reversed_count = sum(payment["reverted_at"] is not None for payment in sent)
+    return f"{latest}:{reversed_count}" if reversed_count else str(latest)
 
 
 def transfer_due(balances, sender, recipient):
@@ -1071,9 +1086,13 @@ def record_payment(group_id):
         expenses, shares, payments = group_activity(group_id)
         balances = calculate_balances(members_of(group_id), expenses, shares, payments)
         due = transfer_due(balances, sender, recipient)
-        current_form = request.form.get("payment_version", type=int) == latest_payment_id(payments, sender)
-        # Older full-payment forms submit an exact amount in bani.
-        allowed = current_form and amount <= due if partial_form else amount == due
+        version = payment_version(payments, sender)
+        submitted_version = request.form.get("payment_version")
+        # Older exact-payment forms had no version. After a reversal, require a
+        # fresh form so a cached submission can't silently recreate the payment.
+        if not partial_form and submitted_version is None and ":" not in version:
+            submitted_version = version
+        allowed = submitted_version == version and (amount <= due if partial_form else amount == due)
         if allowed:
             connection.execute(
                 """INSERT INTO payments (group_id, sender_id, recipient_id, amount, payment_date)
@@ -1088,6 +1107,83 @@ def record_payment(group_id):
     if allowed:
         deliver(db(), recipient, "payment", app.logger)
     return group_redirect(group_id)
+
+
+def correction_members(group_id, record_id):
+    if not group_for_user(group_id)["can_manage"]:
+        abort(403)
+    if not sqlite_id(record_id):
+        abort(404)
+    return {member["id"] for member in members_of(group_id)}
+
+
+@app.post("/groups/<int:group_id>/expenses/<int:expense_id>/delete")
+def delete_expense(group_id, expense_id):
+    with db() as connection:
+        active = correction_members(group_id, expense_id)
+        expense = connection.execute(
+            """SELECT e.*, d.expense_id AS deleted, s.id AS shopping_list_id FROM expenses e
+               LEFT JOIN expense_deletions d ON d.expense_id = e.id
+               LEFT JOIN shopping_lists s ON s.expense_id = e.id
+               WHERE e.id = ? AND e.group_id = ?""", (expense_id, group_id),
+        ).fetchone()
+        if expense is None:
+            abort(404)
+        if expense["deleted"] is not None:
+            return group_redirect(group_id, "activity")
+
+        shares = dict(connection.execute(
+            "SELECT user_id, amount FROM expense_shares WHERE expense_id = ?", (expense_id,),
+        ))
+        payer = expense["payer_id"]
+        affected = set(shares) | {payer}
+        changed_balances = affected - {payer}
+        if expense["amount"] != shares.get(payer, 0):
+            changed_balances.add(payer)
+        if changed_balances - active:
+            flash("This expense can’t be deleted until the affected former members rejoin the group.")
+            return group_redirect(group_id)
+
+        shopping_list = expense["shopping_list_id"]
+        if shopping_list is not None:
+            requesters = {row["requester_id"] for row in connection.execute(
+                "SELECT requester_id FROM shopping_items WHERE list_id = ?", (shopping_list,),
+            )}
+            if requesters - active:
+                flash("This shopping expense can’t be deleted until its former requesters rejoin the group.")
+                return group_redirect(group_id)
+            connection.execute("UPDATE shopping_lists SET expense_id = NULL WHERE id = ?", (shopping_list,))
+
+        connection.execute("INSERT INTO expense_deletions VALUES (?, ?, ?, ?)",
+                           (expense_id, g.user["id"], int(time.time()), shopping_list))
+        notify(connection, group_id, affected & active, "expense_deleted",
+               f"{actor_name()} deleted “{expense['name']}” ({format_ron(expense['amount'])}).")
+    flash("Expense deleted. The shopping list is open again." if shopping_list is not None else "Expense deleted.")
+    return group_redirect(group_id, "shopping" if shopping_list is not None else "activity")
+
+
+@app.post("/groups/<int:group_id>/payments/<int:payment_id>/revert")
+def revert_payment(group_id, payment_id):
+    with db() as connection:
+        active = correction_members(group_id, payment_id)
+        payment = connection.execute(
+            """SELECT p.*, r.reverted_at FROM payments p LEFT JOIN payment_reversals r ON r.payment_id = p.id
+               WHERE p.id = ? AND p.group_id = ?""", (payment_id, group_id),
+        ).fetchone()
+        if payment is None:
+            abort(404)
+        if payment["reverted_at"] is not None:
+            return group_redirect(group_id, "recorded-payments")
+        affected = {payment["sender_id"], payment["recipient_id"]}
+        if affected - active:
+            flash("This payment can’t be reverted until the affected former members rejoin the group.")
+            return group_redirect(group_id)
+        connection.execute("INSERT INTO payment_reversals VALUES (?, ?, ?)",
+                           (payment_id, g.user["id"], int(time.time())))
+        notify(connection, group_id, affected, "payment_reverted",
+               f"{actor_name()} reverted a recorded payment of {format_ron(payment['amount'])}.")
+    flash("Payment reverted in the ledger. No money was transferred.")
+    return group_redirect(group_id, "recorded-payments")
 
 
 @app.get("/index.html/id=<int:user_id>")
@@ -1189,7 +1285,7 @@ def dashboard_page(user_id, group_id, expense_form=None, expense_error=None):
         payments=payments,
         balances=balances,
         transfers=suggested_transfers(balances),
-        payment_version=latest_payment_id(payments, user_id),
+        payment_version=payment_version(payments, user_id),
         calendar=expense_calendar(expenses, shares, user_id, request.args.get("month", ""), today()),
         expense_form=expense_form or {},
         expense_error=expense_error,

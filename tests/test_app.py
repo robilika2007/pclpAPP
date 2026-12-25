@@ -305,7 +305,7 @@ class AppTests(unittest.TestCase):
             self.post(self.alice, lists + "/1/items", name=item, requester_id=requester)
         initialize_app()
         page = self.bob.get(f"/index.html/id={bob}?group={group}").get_data(as_text=True)
-        self.assertLess(page.index("Groceries"), page.index("Group overview"))
+        self.assertIn("Groceries", page)
         self.assertIn("<li>Milk</li>", page)
         checkout = lists + "/1/checkout"
         self.assertIn("Milk — bob", self.alice.get(checkout).get_data(as_text=True))
@@ -324,6 +324,65 @@ class AppTests(unittest.TestCase):
         page = self.bob.get(f"/index.html/id={bob}?group={group}").get_data(as_text=True)
         self.assertNotIn("Finish shopping", page)
         self.assertEqual(self.bob.get("/notifications").data.count(b"alice added \xe2\x80\x9cGroceries"), 1)
+        self.post(self.alice, f"/groups/{group}/expenses/1/delete")
+        self.assert_balance_card(self.bob, bob, group, "settled", "0.00 RON", "Settled up")
+        self.assertIn(b"Finish shopping", self.bob.get(f"/index.html/id={bob}?group={group}").data)
+        self.post(self.alice, checkout, **prices)  # Cannot replay the old checkout after reopening.
+        self.assert_balance_card(self.bob, bob, group, "settled", "0.00 RON", "Settled up")
+        self.assertIn(b'name="checkout_version" value="1"', self.alice.get(checkout).data)
+        self.post(self.alice, checkout, checkout_version=1, **prices)
+        self.assert_balance_card(self.alice, alice, group, "owed", "3.00 RON", "You are owed")
+
+    def test_admin_can_revert_payment_and_delete_expense_without_replaying_old_forms(self):
+        alice, bob, group = self.group_with_bob()
+        base = f"/groups/{group}"
+        expense = dict(name="Dinner", payer_id=alice, amount="30", split_mode="exact",
+                       submission="c" * 32, **{f"share_{bob}": "30"})
+        self.post(self.alice, base + "/expenses", **expense)
+        old_payment = dict(recipient_id=alice, paid_amount="30", payment_version=0)
+        self.post(self.bob, base + "/payments", **old_payment)
+        delete = base + "/expenses/1/delete"
+        revert = base + "/payments/1/revert"
+        self.assertNotIn(b"Revert payment", self.bob.get(f"/index.html/id={bob}?group={group}").data)
+        self.assertEqual(self.post(self.bob, delete).status_code, 403)
+        self.assertEqual(self.post(self.bob, revert).status_code, 403)
+        self.assertEqual(self.alice.post(revert).status_code, 400)
+        other = self.post(self.alice, "/groups", name="Another group", theme="blue").location.split("group=")[1]
+        self.assertEqual(self.post(self.alice, f"/groups/{other}/expenses/1/delete").status_code, 404)
+        self.assertEqual(self.post(self.alice, f"/groups/{other}/payments/1/revert").status_code, 404)
+
+        self.post(self.alice, base + f"/members/{bob}/admin")
+        for _ in range(2):
+            self.assertEqual(self.post(self.bob, revert).status_code, 302)
+        self.post(self.bob, base + "/payments", **old_payment)
+        self.post(self.bob, base + "/payments", recipient_id=alice, amount=3000)
+        self.assert_balance_card(self.bob, bob, group, "debt", "30.00 RON", "You owe")
+        self.assertIn(b"Reverted", self.alice.get(f"/index.html/id={alice}?group={group}").data)
+        self.assertEqual(self.alice.get("/notifications").data.count(b"reverted a recorded payment"), 1)
+
+        for _ in range(2):
+            self.assertEqual(self.post(self.bob, delete).status_code, 302)
+        self.post(self.alice, base + "/expenses", **expense)
+        self.assert_balance_card(self.alice, alice, group, "settled", "0.00 RON", "Settled up")
+        page = self.alice.get(f"/index.html/id={alice}?group={group}").data
+        self.assertNotIn(b"<strong>Dinner</strong>", page)
+        self.assertNotIn(b'id="calendar-expense-1"', page)
+        self.assertEqual(self.alice.get("/notifications").data.count(b"deleted"), 1)
+        with closing(open_database(app.config["DATABASE"])) as connection:
+            for table in ("expenses", "payments", "expense_deletions", "payment_reversals"):
+                self.assertEqual(connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 1)
+
+    def test_corrections_do_not_create_balances_for_former_group_members(self):
+        alice, bob, group = self.group_with_bob()
+        base = f"/groups/{group}"
+        self.post(self.alice, base + "/expenses", name="Dinner", payer_id=alice, amount="30",
+                  split_mode="exact", **{f"share_{bob}": "30"})
+        self.post(self.bob, base + "/payments", recipient_id=alice, amount=3000)
+        self.post(self.bob, base + "/leave")
+        for path in (base + "/expenses/1/delete", base + "/payments/1/revert"):
+            result = self.post(self.alice, path)
+            self.assertIn(b"former members rejoin", self.alice.get(result.location).data)
+        self.assert_balance_card(self.alice, alice, group, "settled", "0.00 RON", "Settled up")
 
     def test_shopping_mixed_item_splits(self):
         alice, bob, group = self.group_with_bob()

@@ -4,10 +4,9 @@ const categories = document.querySelectorAll("details.category");
 const chosenCategories = new Set();
 
 function revealCategory(target) {
-  const category = target?.closest("details.category");
-  if (category) {
-    category.open = true;
-    chosenCategories.add(category);
+  for (let details = target?.closest("details"); details; details = details.parentElement.closest("details")) {
+    details.open = true;
+    chosenCategories.add(details);
   }
 }
 
