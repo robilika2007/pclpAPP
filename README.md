@@ -36,8 +36,26 @@ Open [http://127.0.0.1:5002](http://127.0.0.1:5002). The app creates its own
 
 Groups keep separate balances. The app combines expenses and recorded payments
 to suggest transfers between members who owe money and members who are owed.
-It only records repayments; it does not send money. Receipt scanning and
-notifications are not included in this version.
+It only records repayments; it does not send money.
+
+## Notifications and payment requests
+
+The bell opens your private inbox, newest first. It shows expenses that affect
+you, payments recorded to you, and membership changes. To remind someone who
+owes you, open **Settle up** and use **Request payment** next to their suggested
+repayment. A reminder does not change anyone’s balance.
+
+Enable **Phone alerts** in Notifications on each device where you want
+payment requests and direct repayments to appear as push notifications. The
+alerts omit names and amounts from the lock screen. On iPhone and iPad, first
+add Split Ledger to the Home Screen, then open it there and enable alerts.
+Phone alerts require a supported browser and HTTPS (or localhost for a
+desktop preview). Signing out disables alerts for that browser.
+
+Web Push uses a VAPID key generated in the app’s SQLite database on first use.
+Keep that database when updating the app to preserve existing subscriptions.
+The server needs outbound HTTPS access to browser push services; it does not
+need a new inbound port.
 
 ## Accounts
 

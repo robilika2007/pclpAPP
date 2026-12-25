@@ -11,7 +11,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
     && useradd --system --uid 10001 --no-create-home app \
     && install -d -o app -g app /data
 
-COPY app.py auth_security.py createDB.py ./
+COPY app.py auth_security.py createDB.py phone_push.py ./
 COPY templates ./templates
 COPY static ./static
 

@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}Notifications · Split Ledger{% endblock %}
+{% block main %}
+<main class="inbox">
+  <div class="inbox-header">
+    <div>
+      <a class="inbox-back" href="{{ url_for('home') }}">← Dashboard</a>
+      <h1>Notifications</h1>
+    </div>
+    {% if items and first_page and unread_notifications %}
+      <form method="post" action="{{ url_for('read_notifications') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="through" value="{{ items[0].id }}">
+        <button type="submit" class="button secondary">Mark all as read</button>
+      </form>
+    {% endif %}
+  </div>
+
+  <section class="panel inbox-push" aria-labelledby="phone-alerts" data-push
+    data-key-url="{{ url_for('push_key') }}" data-settings-url="{{ url_for('update_push') }}"
+    data-worker-url="{{ url_for('push_worker') }}" data-enabled="{{ 'yes' if push_enabled else 'no' }}">
+    <div>
+      <h2 id="phone-alerts">Phone alerts</h2>
+      <p>Get a push notification for payment requests and payments to you.</p>
+      <p data-push-status role="status"></p>
+      <noscript><p>JavaScript is required to enable phone alerts.</p></noscript>
+    </div>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button class="button secondary" type="button" data-push-toggle hidden></button>
+  </section>
+
+  {% set previous = namespace(day=none) %}
+  {% for item in items %}
+    {% set day = item.local_time.date() %}
+    {% if day != previous.day %}
+      {% if previous.day is not none %}</ul></section>{% endif %}
+      <section class="inbox-day" aria-labelledby="date-{{ day }}">
+        <h2 id="date-{{ day }}"><time datetime="{{ day }}">
+          {{ 'Today' if day == today else day.strftime('%A, %d %B %Y') }}
+        </time></h2>
+        <ul class="inbox-list">
+      {% set previous.day = day %}
+    {% endif %}
+    <li class="inbox-item{% if not item.is_read %} inbox-item-unread{% endif %}">
+      <span class="inbox-symbol" aria-hidden="true">{{ {'expense': '−', 'member': '·', 'request': '↗', 'payment': '✓'}[item.kind] }}</span>
+      <div class="inbox-content">
+        <p>{{ item.message }}</p>
+        <small>{{ item.group_name }} <span aria-hidden="true">·</span>
+          <time datetime="{{ item.local_time.isoformat() }}">{{ item.local_time.strftime('%H:%M') }}</time>
+          {% if not item.is_read %}<span class="inbox-unread">Unread</span>{% endif %}
+        </small>
+      </div>
+      {% if item.can_open_group or not item.is_read %}
+        <form method="post" action="{{ url_for('open_notification', notification_id=item.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="button secondary">
+            {{ 'Review repayment' if item.can_open_group and item.kind == 'request' else 'Open group' if item.can_open_group else 'Mark as read' }}
+          </button>
+        </form>
+      {% endif %}
+    </li>
+  {% else %}
+    <div class="panel inbox-empty">
+      <h2>{{ 'You’re all caught up' if first_page else 'No older notifications' }}</h2>
+      {% if first_page %}<p>Expenses that affect you, repayments, and group changes will appear here.</p>{% endif %}
+    </div>
+  {% endfor %}
+  {% if items %}</ul></section>{% endif %}
+  {% if not first_page or older %}
+    <nav class="inbox-pagination" aria-label="Notification pages">
+      {% if not first_page %}<a class="button secondary" href="{{ url_for('notifications') }}">Latest notifications</a>{% endif %}
+      {% if older %}<a class="button secondary" href="{{ url_for('notifications', before=older) }}">Older notifications →</a>{% endif %}
+    </nav>
+  {% endif %}
+</main>
+<script defer src="{{ url_for('static', filename='phone-push.js') }}"></script>
+{% endblock %}

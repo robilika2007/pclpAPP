@@ -2,12 +2,13 @@ import os
 import re
 import secrets
 import sqlite3
+import time
 from collections import defaultdict
 from calendar import Calendar
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from flask import Flask, abort, flash, g, make_response, redirect, render_template, request, session, url_for
+from flask import Flask, abort, flash, g, make_response, redirect, render_template, request, send_from_directory, session, url_for
 
 from flask.sessions import SecureCookieSessionInterface
 import segno
@@ -15,9 +16,12 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 
 from auth_security import AUTH_WINDOW, PASSWORD_MAX, PASSWORD_MIN, hash_password, password_matches, reserve_auth_attempt
 from createDB import DATABASE_PATH, create_database, open_database
+from phone_push import DEVICE_COOKIE, application_server_key, deliver, valid_subscription
 
 
 REMEMBER_DURATION = timedelta(days=30)
+INBOX_PAGE_SIZE = 30
+PAYMENT_REQUEST_INTERVAL = 3600
 GROUP_THEMES = {
     "blue": "Blue",
     "teal": "Teal",
@@ -83,9 +87,14 @@ def initialize_app():
     return app
 
 
-def today():
+def local_datetime(timestamp=None):
     timezone = os.environ.get("APP_TIMEZONE")
-    return datetime.now(ZoneInfo(timezone)).date() if timezone else date.today()
+    zone = ZoneInfo(timezone) if timezone else None
+    return datetime.now(zone) if timestamp is None else datetime.fromtimestamp(timestamp, zone)
+
+
+def today():
+    return local_datetime().date()
 
 
 def db():
@@ -109,7 +118,7 @@ def check_session():
         if not token or not secrets.compare_digest(token.encode(), submitted.encode()):
             abort(400, "Form expired. Reload the page and try again.")
 
-    if request.endpoint in {"health", "login", "register", "static", None}:
+    if request.endpoint in {"health", "login", "register", "static", "push_worker", None}:
         return None
 
     user_id = session.get("user_id")
@@ -125,6 +134,8 @@ def check_session():
         token = request.view_args["token"]
         invited_group(token)
         session["pending_invite"] = token
+    elif request.endpoint == "notifications" and request.method == "GET":
+        session["pending_notifications"] = True
     return redirect(url_for("login"))
 
 
@@ -132,7 +143,12 @@ def check_session():
 def form_token():
     if "csrf_token" not in session:
         session["csrf_token"] = secrets.token_hex(32)
-    return {"csrf_token": session["csrf_token"]}
+    unread = 0
+    if g.get("user") is not None:
+        unread = db().execute(
+            "SELECT count(*) FROM notifications WHERE user_id = ? AND is_read = 0", (g.user["id"],)
+        ).fetchone()[0]
+    return {"csrf_token": session["csrf_token"], "unread_notifications": unread}
 
 
 @app.after_request
@@ -196,6 +212,11 @@ def auth_page(mode, username="", error=None, status=200):
 
 def start_session(user_id):
     pending_invite = session.get("pending_invite")
+    pending_notifications = session.get("pending_notifications")
+    if device := request.cookies.get(DEVICE_COOKIE):
+        with db() as connection:
+            connection.execute("DELETE FROM push_subscriptions WHERE device_id = ? AND user_id != ?",
+                               (device, user_id))
     session.clear()
     session.permanent = True
     if request.form.get("remember_device") == "yes":
@@ -203,6 +224,8 @@ def start_session(user_id):
     session["user_id"] = user_id
     if pending_invite:
         return redirect(url_for("join_invite", token=pending_invite))
+    if pending_notifications:
+        return redirect(url_for("notifications"))
     return redirect(url_for("dashboard", user_id=user_id))
 
 
@@ -255,8 +278,13 @@ def login():
 
 @app.post("/logout")
 def logout():
+    if device := request.cookies.get(DEVICE_COOKIE):
+        with db() as connection:
+            connection.execute("DELETE FROM push_subscriptions WHERE device_id = ?", (device,))
     session.clear()
-    return redirect(url_for("login"))
+    response = redirect(url_for("login"))
+    response.delete_cookie(DEVICE_COOKIE)
+    return response
 
 
 PROFILE_FIELDS = (
@@ -405,6 +433,131 @@ def group_redirect(group_id):
     return redirect(url_for("dashboard", user_id=g.user["id"], group=group_id))
 
 
+def notify(connection, group_id, recipients, kind, message):
+    actor = g.user["id"]
+    connection.executemany(
+        """INSERT INTO notifications (user_id, actor_id, group_id, kind, message, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        [(recipient, actor, group_id, kind, message, int(time.time()))
+         for recipient in sorted(set(recipients) - {actor})],
+    )
+
+
+def actor_name():
+    return g.user["display_name"] or g.user["username"]
+
+
+def sqlite_id(value):
+    return value is not None and 1 <= value <= 2**63 - 1
+
+
+@app.get("/notifications")
+def notifications():
+    connection = db()
+    user_id = g.user["id"]
+    before = request.args.get("before", type=int)
+    if "before" in request.args and not sqlite_id(before):
+        abort(404)
+    rows = connection.execute(
+        """SELECT n.*, g.name AS group_name, (m.role != 'left') AS can_open_group
+           FROM notifications n
+           JOIN groups g ON g.id = n.group_id
+           LEFT JOIN group_members m ON m.group_id = n.group_id AND m.user_id = n.user_id
+           WHERE n.user_id = ? AND n.id <= ?
+           ORDER BY n.id DESC LIMIT ?""",
+        (user_id, before - 1 if before else 2**63 - 1, INBOX_PAGE_SIZE + 1),
+    ).fetchall()
+    items = [dict(row, local_time=local_datetime(row["created_at"])) for row in rows[:INBOX_PAGE_SIZE]]
+    enabled = connection.execute(
+        "SELECT 1 FROM push_subscriptions WHERE device_id = ? AND user_id = ?",
+        (request.cookies.get(DEVICE_COOKIE), user_id),
+    ).fetchone() is not None
+    return render_template(
+        "notifications.html", items=items, today=today(), older=items[-1]["id"] if len(rows) > INBOX_PAGE_SIZE else None,
+        first_page=before is None, push_enabled=enabled,
+    )
+
+
+@app.post("/notifications/read")
+def read_notifications():
+    through = request.form.get("through", type=int)
+    if not sqlite_id(through):
+        abort(400)
+    with db() as connection:
+        connection.execute("UPDATE notifications SET is_read = 1 WHERE user_id = ? AND id <= ? AND is_read = 0",
+                           (g.user["id"], through))
+    return redirect(url_for("notifications"))
+
+
+@app.post("/notifications/<int:notification_id>/open")
+def open_notification(notification_id):
+    if not sqlite_id(notification_id):
+        abort(404)
+    with db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        notice = connection.execute(
+            """SELECT n.group_id, n.kind, (m.role != 'left') AS can_open_group FROM notifications n
+               LEFT JOIN group_members m ON m.group_id = n.group_id AND m.user_id = n.user_id
+               WHERE n.id = ? AND n.user_id = ?""", (notification_id, g.user["id"]),
+        ).fetchone()
+        if notice is None:
+            abort(404)
+        connection.execute("UPDATE notifications SET is_read = 1 WHERE id = ?", (notification_id,))
+    if not notice["can_open_group"]:
+        return redirect(url_for("notifications"))
+    return redirect(url_for(
+        "dashboard", user_id=g.user["id"], group=notice["group_id"],
+        settle=1 if notice["kind"] == "request" else None,
+        _anchor={"payment": "balances", "expense": "expense-calendar"}.get(notice["kind"]),
+    ))
+
+
+@app.get("/push-worker.js")
+def push_worker():
+    return send_from_directory(app.static_folder, "push-worker.js")
+
+
+@app.get("/notifications/push/key")
+def push_key():
+    return {"key": application_server_key(db())}
+
+
+@app.post("/notifications/push")
+def update_push():
+    user_id = g.user["id"]
+    device = request.cookies.get(DEVICE_COOKIE, "")
+    if not re.fullmatch(r"[a-f0-9]{64}", device):
+        device = secrets.token_hex(32)
+    action = request.form.get("action")
+    if action == "disable":
+        with db() as connection:
+            connection.execute("DELETE FROM push_subscriptions WHERE device_id = ? AND user_id = ?", (device, user_id))
+        response = make_response("", 204)
+        response.delete_cookie(DEVICE_COOKIE)
+        return response
+
+    endpoint = request.form.get("endpoint", "")
+    p256dh = request.form.get("p256dh", "")
+    auth = request.form.get("auth", "")
+    if action != "enable" or not valid_subscription(endpoint, p256dh, auth):
+        abort(400)
+    try:
+        with db() as connection:
+            connection.execute("DELETE FROM push_subscriptions WHERE endpoint = ? AND p256dh = ? AND auth = ?",
+                               (endpoint, p256dh, auth))
+            connection.execute(
+                """INSERT INTO push_subscriptions VALUES (?, ?, ?, ?, ?)
+                   ON CONFLICT(device_id) DO UPDATE SET user_id = excluded.user_id, endpoint = excluded.endpoint,
+                       p256dh = excluded.p256dh, auth = excluded.auth""", (device, user_id, endpoint, p256dh, auth),
+            )
+    except sqlite3.IntegrityError:
+        abort(409)
+    response = make_response("", 204)
+    response.set_cookie(DEVICE_COOKIE, device, max_age=365 * 86400, httponly=True, samesite="Lax",
+                        secure=request.is_secure or app.config["SESSION_COOKIE_SECURE"])
+    return response
+
+
 @app.post("/groups/<int:group_id>/theme")
 def update_group_theme(group_id):
     with db() as connection:
@@ -431,17 +584,29 @@ def add_member(group_id):
         flash("No account has that username.")
     else:
         with db() as connection:
-            added = activate_member(group_id, user["id"])
+            added = activate_member(group_id, user["id"], joined=False)
         flash("Member added." if added else "That user is already a member.")
     return group_redirect(group_id)
 
 
-def activate_member(group_id, user_id):
-    return db().execute(
+def activate_member(group_id, user_id, *, joined):
+    connection = db()
+    added = connection.execute(
         """INSERT INTO group_members(group_id, user_id) VALUES (?, ?)
            ON CONFLICT(group_id, user_id) DO UPDATE SET role = 'member' WHERE role = 'left'""",
         (group_id, user_id),
     ).rowcount
+    if added:
+        if joined:
+            notify(connection, group_id, (member["id"] for member in members_of(group_id)),
+                   "member", f"{actor_name()} joined the group.")
+        else:
+            member = connection.execute("SELECT display_name, username FROM users WHERE id = ?", (user_id,)).fetchone()
+            name = member["display_name"] or member["username"]
+            notify(connection, group_id, (user_id,), "member", f"{actor_name()} added you to the group.")
+            notify(connection, group_id, (member["id"] for member in members_of(group_id) if member["id"] != user_id),
+                   "member", f"{actor_name()} added {name} to the group.")
+    return added
 
 
 @app.post("/groups/<int:group_id>/members/<int:user_id>/admin")
@@ -458,6 +623,7 @@ def promote_member(group_id, user_id):
         member = connection.execute(
             "SELECT display_name, username FROM users WHERE id = ?", (user_id,),
         ).fetchone()
+        notify(connection, group_id, (user_id,), "member", f"{actor_name()} made you a group admin.")
     flash(f"{member['display_name'] or member['username']} is now a group admin.")
     return group_redirect(group_id)
 
@@ -487,6 +653,8 @@ def leave_group(group_id):
             ).fetchone()
             if successor:
                 connection.execute("UPDATE groups SET owner_id = ? WHERE id = ?", (successor[0], group_id))
+        notify(connection, group_id, (member["id"] for member in members_of(group_id)),
+               "member", f"{actor_name()} left the group.")
     flash("You left the group.")
     return redirect(url_for("home"))
 
@@ -546,7 +714,7 @@ def join_invite(token):
     group = invited_group(token)
     if request.method == "POST":
         with db() as connection:
-            activate_member(group["id"], g.user["id"])
+            activate_member(group["id"], g.user["id"], joined=True)
         return group_redirect(group["id"])
     return render_template("invite.html", group=group)
 
@@ -662,6 +830,7 @@ def add_expense(group_id):
 
 
 def save_expense(connection, group_id, payer_id, amount, name, description, shares):
+    portions = [(user_id, share) for user_id, share in shares if share > 0]
     expense_id = connection.execute(
         """INSERT INTO expenses (group_id, payer_id, amount, name, description, expense_date)
            VALUES (?, ?, ?, ?, ?, ?)""",
@@ -669,8 +838,10 @@ def save_expense(connection, group_id, payer_id, amount, name, description, shar
     ).lastrowid
     connection.executemany(
         "INSERT INTO expense_shares VALUES (?, ?, ?)",
-        [(expense_id, user_id, share) for user_id, share in shares if share > 0],
+        [(expense_id, user_id, share) for user_id, share in portions],
     )
+    affected = {user_id for user_id, share in portions} | {payer_id}
+    notify(connection, group_id, affected, "expense", f"{actor_name()} added “{name}” ({format_ron(amount)}).")
     return expense_id
 
 
@@ -848,6 +1019,37 @@ def latest_payment_id(payments, sender):
     return next((payment["id"] for payment in payments if payment["sender_id"] == sender), 0)
 
 
+def transfer_due(balances, sender, recipient):
+    return next((amount for payer, payee, amount in suggested_transfers(balances)
+                 if payer == sender and payee == recipient), 0)
+
+
+@app.post("/groups/<int:group_id>/payment-requests")
+def request_payment(group_id):
+    creditor = g.user["id"]
+    debtor = request.form.get("debtor_id", type=int)
+    with db() as connection:
+        group_for_user(group_id)
+        members = members_of(group_id)
+        if debtor not in {member["id"] for member in members} or debtor == creditor:
+            abort(404)
+        due = transfer_due(calculate_balances(members, *group_activity(group_id)), debtor, creditor)
+        if not due or due != request.form.get("amount", type=int):
+            flash("Repayment changed. Open Settle up and check the current amount.")
+            return group_redirect(group_id)
+        if connection.execute(
+            """SELECT 1 FROM notifications WHERE kind = 'request' AND group_id = ? AND actor_id = ?
+               AND user_id = ? AND created_at > ? LIMIT 1""",
+            (group_id, creditor, debtor, int(time.time()) - PAYMENT_REQUEST_INTERVAL),
+        ).fetchone():
+            flash("You already requested this payment in the last hour.")
+            return group_redirect(group_id)
+        notify(connection, group_id, (debtor,), "request", f"{actor_name()} requested {format_ron(due)} from you.")
+    deliver(db(), debtor, "request", app.logger)
+    flash("Payment request sent.")
+    return group_redirect(group_id)
+
+
 @app.post("/groups/<int:group_id>/payments")
 def record_payment(group_id):
     group_for_user(group_id)
@@ -868,8 +1070,7 @@ def record_payment(group_id):
         # Keep the check and insert together if two people submit at once.
         expenses, shares, payments = group_activity(group_id)
         balances = calculate_balances(members_of(group_id), expenses, shares, payments)
-        due = next((value for payer, payee, value in suggested_transfers(balances)
-                    if payer == sender and payee == recipient), 0)
+        due = transfer_due(balances, sender, recipient)
         current_form = request.form.get("payment_version", type=int) == latest_payment_id(payments, sender)
         # Older full-payment forms submit an exact amount in bani.
         allowed = current_form and amount <= due if partial_form else amount == due
@@ -879,9 +1080,13 @@ def record_payment(group_id):
                    VALUES (?, ?, ?, ?, ?)""",
                 (group_id, sender, recipient, amount, today().isoformat()),
             )
+            notify(connection, group_id, (recipient,), "payment",
+                   f"{actor_name()} recorded a payment of {format_ron(amount)} to you.")
             flash("Payment recorded.")
         else:
             flash("Payment not recorded. Check the current repayment amount and try again.")
+    if allowed:
+        deliver(db(), recipient, "payment", app.logger)
     return group_redirect(group_id)
 
 

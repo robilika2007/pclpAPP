@@ -1,9 +1,11 @@
 for (const trigger of document.querySelectorAll("[data-open-dialog]")) {
   const dialog = document.getElementById(trigger.dataset.openDialog);
-  trigger.addEventListener("click", () => {
+  const open = () => {
     dialog.showModal();
     dialog.addEventListener("close", () => trigger.focus({ preventScroll: true }), { once: true });
-  });
+  };
+  trigger.addEventListener("click", open);
+  if (dialog.hasAttribute("data-show-on-load")) open();
 }
 
 for (const dialog of document.querySelectorAll(".dashboard-dialog")) {

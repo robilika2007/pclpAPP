@@ -219,7 +219,8 @@
         </details>
         </div>
       </div>
-          <dialog class="dashboard-dialog settlement" id="settle-up" aria-labelledby="settlement-title">
+          <dialog class="dashboard-dialog settlement" id="settle-up" aria-labelledby="settlement-title"
+            {% if request.args.get('settle') == '1' %}data-show-on-load{% endif %}>
           <div class="dialog-card">
           <div class="section-heading">
             <h2 id="settlement-title">Suggested repayments</h2>
@@ -270,6 +271,14 @@
                     {% endif %}
                   </div>
                 </dialog>
+              {% elif recipient == g.user.id %}
+                <form method="post" action="{{ url_for('request_payment', group_id=group.id) }}">
+                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                  <input type="hidden" name="debtor_id" value="{{ sender }}">
+                  <input type="hidden" name="amount" value="{{ amount }}">
+                  <button class="button secondary" type="submit"
+                    aria-label="Request {{ amount | ron }} from {{ usernames[sender] }}">Request payment</button>
+                </form>
               {% endif %}
             </div>
           {% else %}
