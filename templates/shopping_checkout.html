@@ -16,6 +16,37 @@
       <label>{{ item.name }} — {{ item.username }} (RON)
         <input name="price_{{ item.id }}" inputmode="decimal" required value="{{ request.form.get('price_' ~ item.id, '') }}">
       </label>
+      {% set prefix = 'item_' ~ item.id ~ '_' %}
+      {% set mode = request.form.get(prefix ~ 'mode', 'requester') %}
+      <details class="group-action" data-item-split {% if mode != 'requester' %}open{% endif %}>
+        <summary>Split this item</summary>
+        <label>Split method
+          <select name="{{ prefix }}mode">
+            {% for value, label in [('requester', 'Requester only'), ('equal', 'Equally'), ('exact', 'Exact amounts'), ('weighted', 'By shares'), ('percent', 'By percentages')] %}
+              <option value="{{ value }}" {% if mode == value %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </label>
+        <fieldset data-method="equal">
+          <legend>Split between</legend>
+          <input type="hidden" name="{{ prefix }}participants_present" value="1">
+          {% for member in members %}
+            <label class="check-row"><input type="checkbox" name="{{ prefix }}participant" value="{{ member.id }}"
+              {% if not request.form.get(prefix ~ 'participants_present') or member.id|string in request.form.getlist(prefix ~ 'participant') %}checked{% endif %}>{{ member.username }}</label>
+          {% endfor %}
+        </fieldset>
+        {% for method, field, title in [('exact', 'share', 'Amounts (RON)'), ('weighted', 'weight', 'Share counts'), ('percent', 'percent', 'Percentages (%)')] %}
+          <fieldset data-method="{{ method }}">
+            <legend>{{ title }}</legend>
+            {% for member in members %}
+              {% set key = prefix ~ field ~ '_' ~ member.id %}
+              <label class="share-row">{{ member.username }}
+                <input name="{{ key }}" inputmode="{{ 'numeric' if method == 'weighted' else 'decimal' }}" placeholder="0" value="{{ request.form.get(key, '') }}">
+              </label>
+            {% endfor %}
+          </fieldset>
+        {% endfor %}
+      </details>
     {% endfor %}
     <div class="page-actions">
       <a class="button secondary" href="{{ url_for('dashboard', user_id=g.user.id, group=shopping.group_id) }}">Cancel</a>
@@ -23,4 +54,5 @@
     </div>
   </form>
 </main>
+<script src="{{ url_for('static', filename='shopping-splits.js') }}" defer></script>
 {% endblock %}

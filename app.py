@@ -390,6 +390,54 @@ def proportional_shares(amount, weights, total_weight):
     ]
 
 
+def calculate_shares(amount, members, split_mode, form, prefix=""):
+    member_ids = {member["id"] for member in members}
+    if split_mode == "equal":
+        participant_ids = member_ids
+        if form.get(prefix + "participants_present"):
+            selected = form.getlist(prefix + "participant")
+            participant_ids = {member_id for member_id in member_ids if str(member_id) in selected}
+        if not participant_ids:
+            raise ValueError("Select at least one person to split with.")
+        participants = [member for member in members if member["id"] in participant_ids]
+        base, remainder = divmod(amount, len(participants))
+        shares = [
+            (member["id"], base + int(index < remainder))
+            for index, member in enumerate(participants)
+        ]
+    elif split_mode == "exact":
+        shares = [
+            (member["id"], read_bani(form.get(prefix + f"share_{member['id']}", "").strip() or "0"))
+            for member in members
+        ]
+    elif split_mode in {"weighted", "percent"}:
+        weights = []
+        for member in members:
+            field = "weight" if split_mode == "weighted" else "percent"
+            raw = form.get(prefix + f"{field}_{member['id']}", "").strip() or "0"
+            if split_mode == "weighted":
+                if not re.fullmatch(r"[0-9]{1,9}", raw):
+                    raise ValueError("Enter whole, non-negative share counts (up to nine digits).")
+                weight = int(raw)
+            else:
+                try:
+                    weight = read_bani(raw)
+                except ValueError:
+                    raise ValueError("Enter percentages with up to two decimal places.") from None
+            weights.append((member["id"], weight))
+        total_weight = sum(weight for _, weight in weights)
+        if split_mode == "percent" and total_weight != 10_000:
+            raise ValueError("Percentages must add up to 100%.")
+        if not total_weight:
+            raise ValueError("Give at least one member a positive share count.")
+        shares = proportional_shares(amount, weights, total_weight)
+    else:
+        raise ValueError("Choose an available split method.")
+    if sum(share for _, share in shares) != amount:
+        raise ValueError("The shares must add up to the expense total.")
+    return shares
+
+
 @app.post("/groups/<int:group_id>/expenses")
 def add_expense(group_id):
     group_for_user(group_id)
@@ -413,49 +461,7 @@ def add_expense(group_id):
         if amount <= 0:
             raise ValueError("Enter a positive expense amount.")
 
-        if split_mode == "equal":
-            participant_ids = member_ids
-            if request.form.get("participants_present"):
-                selected = request.form.getlist("participant")
-                participant_ids = {member_id for member_id in member_ids if str(member_id) in selected}
-            if not participant_ids:
-                raise ValueError("Select at least one person to split with.")
-            participants = [member for member in members if member["id"] in participant_ids]
-            base, remainder = divmod(amount, len(participants))
-            shares = [
-                (member["id"], base + int(index < remainder))
-                for index, member in enumerate(participants)
-            ]
-        elif split_mode == "exact":
-            shares = [
-                (member["id"], read_bani(request.form.get(f"share_{member['id']}", "").strip() or "0"))
-                for member in members
-            ]
-        elif split_mode in {"weighted", "percent"}:
-            weights = []
-            for member in members:
-                field = "weight" if split_mode == "weighted" else "percent"
-                raw = request.form.get(f"{field}_{member['id']}", "").strip() or "0"
-                if split_mode == "weighted":
-                    if not re.fullmatch(r"[0-9]{1,9}", raw):
-                        raise ValueError("Enter whole, non-negative share counts (up to nine digits).")
-                    weight = int(raw)
-                else:
-                    try:
-                        weight = read_bani(raw)
-                    except ValueError:
-                        raise ValueError("Enter percentages with up to two decimal places.") from None
-                weights.append((member["id"], weight))
-            total_weight = sum(weight for _, weight in weights)
-            if split_mode == "percent" and total_weight != 10_000:
-                raise ValueError("Percentages must add up to 100%.")
-            if not total_weight:
-                raise ValueError("Give at least one member a positive share count.")
-            shares = proportional_shares(amount, weights, total_weight)
-        else:
-            raise ValueError("Choose an available split method.")
-        if sum(share for _, share in shares) != amount:
-            raise ValueError("The shares must add up to the expense total.")
+        shares = calculate_shares(amount, members, split_mode, request.form)
     except ValueError as error:
         return dashboard_page(g.user["id"], group_id, request.form, str(error)), 422
 
@@ -563,6 +569,7 @@ def shopping_checkout(group_id, list_id):
             payer = request.form.get("payer_id", type=int)
             shares = {}
             lines = []
+            names = {member["id"]: member["username"] for member in members}
             try:
                 if payer not in {member["id"] for member in members}:
                     raise ValueError("Choose a payer from this group.")
@@ -570,9 +577,20 @@ def shopping_checkout(group_id, list_id):
                     price = read_bani(request.form.get(f"price_{item['id']}", ""))
                     if not price:
                         raise ValueError("Enter a positive price for each item.")
-                    requester = item["requester_id"]
-                    shares[requester] = shares.get(requester, 0) + price
-                    lines.append(f"{item['name']} — {item['username']}: {format_ron(price)}")
+                    line = f"{item['name']} — {item['username']}: {format_ron(price)}"
+                    prefix = f"item_{item['id']}_"
+                    mode = request.form.get(prefix + "mode", "requester")
+                    portions = [(item["requester_id"], price)]
+                    if mode != "requester":
+                        try:
+                            portions = calculate_shares(price, members, mode, request.form, prefix)
+                        except ValueError as exc:
+                            raise ValueError(f"{item['name']}: {exc}") from exc
+                        breakdown = ", ".join(f"{names[uid]} {format_ron(part)}" for uid, part in portions if part)
+                        line += f" (split: {mode} — {breakdown})"
+                    for uid, part in portions:
+                        shares[uid] = shares.get(uid, 0) + part
+                    lines.append(line)
             except ValueError as exc:
                 error = str(exc)
             else:

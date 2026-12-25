@@ -113,6 +113,30 @@ class AppTests(unittest.TestCase):
         page = self.bob.get(f"/index.html/id={bob}?group={group}").get_data(as_text=True)
         self.assertNotIn("Finish shopping", page)
 
+    def test_shopping_mixed_item_splits(self):
+        alice, bob, group = self.group_with_bob()
+        lists = f"/groups/{group}/shopping"
+        self.post(self.alice, lists, name="Dinner")
+        for item in ["Bread", "Pizza", "Drinks", "Dessert", "Coffee"]:
+            self.post(self.bob, lists + "/1/items", name=item, requester_id=bob)
+        checkout = lists + "/1/checkout"
+        fields = {"payer_id": alice, "price_1": "1", "price_2": "1.01", "price_3": "2",
+                  "price_4": "3", "price_5": "4", "item_2_mode": "equal",
+                  "item_3_mode": "exact", f"item_3_share_{alice}": "0.75", f"item_3_share_{bob}": "1.25",
+                  "item_4_mode": "weighted", f"item_4_weight_{alice}": "1", f"item_4_weight_{bob}": "2",
+                  "item_5_mode": "percent", f"item_5_percent_{alice}": "25", f"item_5_percent_{bob}": "70"}
+        invalid = self.post(self.bob, checkout, **fields)
+        self.assertEqual(invalid.status_code, 422)
+        self.assertIn("Coffee: Percentages must add up", invalid.get_data(as_text=True))
+        fields[f"item_5_percent_{bob}"] = "75"
+        self.assertEqual(self.post(self.bob, checkout, **fields).status_code, 302)
+        self.assert_balance_card(self.alice, alice, group, "owed", "7.75 RON", "You are owed")
+        with closing(open_database(app.config["DATABASE"])) as connection:
+            expense, = connection.execute("SELECT amount, description FROM expenses")
+            self.assertEqual(expense["amount"], 1101)
+            self.assertIn("split: equal — alice 0.51 RON, bob 0.50 RON", expense["description"])
+            self.assertIn("split: percent — alice 1.00 RON, bob 3.00 RON", expense["description"])
+
     def test_invalid_split_leaves_ledger_unchanged(self):
         alice_id, bob_id, group_id = self.group_with_bob()
         response = self.post(self.alice, f"/groups/{group_id}/expenses", name="Dinner",
