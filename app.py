@@ -8,11 +8,41 @@ from zoneinfo import ZoneInfo
 
 from flask import Flask, abort, flash, g, make_response, redirect, render_template, request, session, url_for
 
+from flask.sessions import SecureCookieSessionInterface
+from itsdangerous import BadSignature
+
 from auth_security import AUTH_WINDOW, PASSWORD_MAX, PASSWORD_MIN, hash_password, password_matches, reserve_auth_attempt
 from createDB import DATABASE_PATH, create_database, open_database
 
 
+REMEMBER_DURATION = timedelta(days=30)
+
+
+class DeviceSessionInterface(SecureCookieSessionInterface):
+    def open_session(self, app, request):
+        current = super().open_session(app, request)
+        cookie = request.cookies.get(self.get_cookie_name(app))
+        if current or not cookie:
+            return current
+        serializer = self.get_signing_serializer(app)
+        if serializer:
+            try:
+                data = serializer.loads(cookie, max_age=int(REMEMBER_DURATION.total_seconds()))
+            except BadSignature:
+                return current
+            if data.get("remember_device"):
+                return self.session_class(data)
+        return current
+
+    def get_expiration_time(self, app, session):
+        expires = super().get_expiration_time(app, session)
+        if expires and session.get("remember_device"):
+            return expires - app.permanent_session_lifetime + REMEMBER_DURATION
+        return expires
+
+
 app = Flask(__name__)
+app.session_interface = DeviceSessionInterface()
 app.config.update(
     DATABASE=DATABASE_PATH,
     SECRET_KEY=os.environ.get("SECRET_KEY") or secrets.token_hex(32),
@@ -154,6 +184,8 @@ def auth_page(mode, username="", error=None, status=200):
 def start_session(user_id):
     session.clear()
     session.permanent = True
+    if request.form.get("remember_device") == "yes":
+        session["remember_device"] = True
     session["user_id"] = user_id
     return redirect(url_for("dashboard", user_id=user_id))
 

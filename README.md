@@ -43,7 +43,7 @@ notifications are not included in this version.
 
 New passwords must be at least 12 characters. Passwords are stored as salted
 scrypt hashes, not plaintext. Existing accounts keep their passwords. Sign-in
-attempts are rate-limited and sessions expire after 12 hours.
+attempts are rate-limited and sessions expire after 12 hours by default. “Stay signed in on this device” extends this to 30 days and is preselected when signing in from the home-screen app. Some mobile browsers require signing in once after installation.
 
 The default Docker setup serves HTTP on localhost only. If you deploy it
 behind HTTPS, set `COOKIE_SECURE=1` in the app environment to require HTTPS
