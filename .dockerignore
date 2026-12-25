@@ -4,6 +4,7 @@
 !app.py
 !auth_security.py
 !createDB.py
+!phone_push.py
 !templates/
 !templates/**
 !static/

@@ -111,6 +111,55 @@ button, summary { cursor: pointer; }
 .account { display: flex; align-items: center; gap: .6rem; min-width: 0; }
 .avatar { width: 34px; height: 34px; border-radius: 50%; background: #e9edfc; color: #29449f; font-weight: 800; }
 .account-name { max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-size: .92rem; font-weight: 650; }
+.inbox-link { position: relative; min-width: 44px; padding-inline: .5rem; }
+.inbox-link[aria-current="page"] { background: #e2f1ec; color: #174e41; }
+.inbox-badge {
+  position: absolute; top: -5px; right: -5px; min-width: 1.15rem; padding: 0 .25rem;
+  border: 2px solid #f7fbfa; border-radius: 2rem; background: #176557; color: white;
+  font-size: .67rem; text-align: center;
+}
+
+.inbox { width: min(94%, 46rem); margin: clamp(1.25rem, 5vw, 3rem) auto 3rem; }
+.inbox-header, .inbox-push, .inbox-pagination {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem;
+}
+.inbox-back { display: inline-block; margin-bottom: .45rem; color: #175947; font-weight: 650; }
+.inbox-push { margin: 1.2rem 0 1.5rem; }
+.inbox-push p, .inbox-empty p { margin-top: .35rem; color: var(--muted); font-size: .92rem; }
+.inbox-push p:empty { display: none; }
+.inbox-day { margin: 1.35rem 0; }
+.inbox-day h2 {
+  display: flex; align-items: center; gap: .65rem; margin-bottom: .5rem;
+  color: var(--muted); font-size: .83rem; letter-spacing: 0;
+}
+.inbox-day h2::after { content: ""; height: 1px; flex: 1; background: var(--line); }
+.inbox-list {
+  list-style: none; padding: 0; margin: 0; overflow: hidden;
+  border: 1px solid var(--line); border-radius: 14px; background: white;
+}
+.inbox-item {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center;
+  gap: .75rem; padding: .8rem 1rem;
+}
+.inbox-item + .inbox-item { border-top: 1px solid var(--line); }
+.inbox-item-unread { background: #f0f8f5; }
+.inbox-item-unread .inbox-content p { font-weight: 700; }
+.inbox-symbol {
+  display: grid; place-items: center; width: 2.15rem; height: 2.15rem;
+  border-radius: 10px; background: #e3f0ec; color: #184e41; font-weight: 800;
+}
+.inbox-content small { color: var(--muted); overflow-wrap: anywhere; }
+.inbox-unread { margin-inline-start: .45rem; color: #175947; font-weight: 700; }
+.inbox-pagination { justify-content: flex-end; }
+@media (max-width: 640px) {
+  .account { margin-inline-start: auto; gap: .35rem; }
+  .account .account-name { display: none; }
+}
+@media (max-width: 390px) {
+  .brand-name { display: none; }
+  .inbox-item { grid-template-columns: auto minmax(0, 1fr); padding: .65rem; }
+  .inbox-item form { grid-column: 2; justify-self: start; }
+}
 
 .button {
   display: inline-flex;

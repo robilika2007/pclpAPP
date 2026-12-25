@@ -12,9 +12,9 @@
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <a class="brand" href="{{ url_for('home') }}">
+      <a class="brand" href="{{ url_for('home') }}" aria-label="Split Ledger home">
         <span class="brand-mark" aria-hidden="true">∕∕</span>
-        Split Ledger
+        <span class="brand-name">Split Ledger</span>
       </a>
       {% if g.user %}
         <form class="account" method="post" action="{{ url_for('logout') }}">
@@ -23,6 +23,16 @@
           <a class="account-name" href="{{ url_for('profile') }}">{{ g.user.display_name or g.user.username }}</a>
           <a class="button secondary" href="{{ url_for('profile') }}">Profile</a>
           <button class="button secondary" type="submit">Log out</button>
+          <a class="button secondary inbox-link" href="{{ url_for('notifications') }}"
+            {% if request.endpoint == 'notifications' %}aria-current="page"{% endif %}
+            aria-label="Notifications{% if unread_notifications %}, {{ unread_notifications }} unread{% endif %}"
+            title="Notifications">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+              stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/>
+            </svg>
+            {% if unread_notifications %}<span class="inbox-badge" aria-hidden="true">{{ [unread_notifications, 99] | min }}{{ '+' if unread_notifications > 99 }}</span>{% endif %}
+          </a>
         </form>
       {% endif %}
     </div>

@@ -97,6 +97,30 @@ CREATE TABLE IF NOT EXISTS payments (
 
 CREATE INDEX IF NOT EXISTS expenses_by_group ON expenses(group_id, expense_date, id);
 CREATE INDEX IF NOT EXISTS payments_by_group ON payments(group_id, id);
+
+CREATE TABLE IF NOT EXISTS notifications (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    actor_id INTEGER NOT NULL REFERENCES users(id),
+    group_id INTEGER NOT NULL REFERENCES groups(id),
+    kind TEXT NOT NULL,
+    message TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    is_read INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS notifications_by_user ON notifications(user_id, id);
+CREATE INDEX IF NOT EXISTS unread_notifications ON notifications(user_id) WHERE is_read = 0;
+CREATE INDEX IF NOT EXISTS payment_request_history
+    ON notifications(group_id, actor_id, user_id, created_at) WHERE kind = 'request';
+
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+    device_id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    endpoint TEXT NOT NULL UNIQUE,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS push_subscriptions_by_user ON push_subscriptions(user_id);
 """
 
 

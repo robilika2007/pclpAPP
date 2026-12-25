@@ -6,8 +6,11 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
+from requests import Response
+
 from app import app, initialize_app
 from createDB import create_database, open_database
+from phone_push import application_server_key
 
 
 class AppTests(unittest.TestCase):
@@ -60,6 +63,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(self.bob.post(path).status_code, 400)
         for _ in range(2):
             self.assertEqual(self.post(self.bob, path).location, f"/index.html/id=2?group={group_id}")
+        self.assertEqual(self.alice.get("/notifications").data.count(b"bob joined the group"), 1)
         self.assertEqual(self.bob.get(share_path).status_code, 403)
         self.assertEqual(self.bob.get(path + "invalid").status_code, 404)
 
@@ -98,6 +102,110 @@ class AppTests(unittest.TestCase):
         group_id = int(response.location.split("group=")[1])
         self.assertEqual(self.post(self.alice, f"/groups/{group_id}/members", username="bob").status_code, 302)
         return alice_id, bob_id, group_id
+
+    def test_notification_inbox_is_private_date_grouped_and_ordered(self):
+        alice, bob, group = self.group_with_bob()
+        charlie = app.test_client()
+        self.register(charlie, "charlie")
+        base = f"/groups/{group}"
+        self.post(self.alice, base + "/members", username="charlie")
+        self.post(charlie, base + "/leave")
+
+        with closing(open_database(app.config["DATABASE"])) as connection, connection:
+            connection.execute("UPDATE notifications SET created_at = 946728000")
+        expense = dict(name="Dinner <special>", amount="30", payer_id=alice, split_mode="exact",
+                       submission="a" * 32, **{f"share_{bob}": "30"})
+        for _ in range(2):
+            self.post(self.alice, base + "/expenses", **expense)
+
+        page = self.bob.get("/notifications").get_data(as_text=True)
+        self.assertIn("Notifications, 4 unread", page)
+        self.assertEqual(page.count('class="inbox-day"'), 2)
+        self.assertEqual(page.count("Dinner &lt;special&gt;"), 1)
+        self.assertLess(page.index("Dinner"), page.index("charlie left the group"))
+        self.assertLess(page.index("charlie left the group"), page.index("alice added charlie"))
+        self.assertIn("alice added you to the group", page)
+        self.assertNotIn(b"Dinner", self.alice.get("/notifications").data)
+        self.assertNotIn(b"Dinner", charlie.get("/notifications").data)
+        self.assertEqual(app.test_client().get("/notifications").location, "/login")
+
+        expense_notice = re.search(r'action="(/notifications/\d+/open)"', page)[1]
+        self.assertEqual(self.post(charlie, expense_notice).status_code, 404)
+        self.assertEqual(self.bob.post(expense_notice).status_code, 400)
+        self.assertTrue(self.post(self.bob, expense_notice).location.endswith("#expense-calendar"))
+        page = self.bob.get("/notifications").get_data(as_text=True)
+        self.assertIn("Notifications, 3 unread", page)
+        through = re.search(r'name="through" value="(\d+)"', page)[1]
+        self.post(self.bob, "/notifications/read", through=through)
+        self.assertNotIn(b" unread", self.bob.get("/notifications").data)
+        self.assertIn(b"alice added you", charlie.get("/notifications").data)
+
+    def test_payment_requests_and_settlements_notify_only_the_other_party(self):
+        alice, bob, group = self.group_with_bob()
+        base = f"/groups/{group}"
+        requests_path = base + "/payment-requests"
+        self.post(self.alice, base + "/expenses", name="Dinner", payer_id=alice, amount="30",
+                  split_mode="exact", **{f"share_{bob}": "30"})
+        self.assertIn(b"Request payment", self.alice.get(f"/index.html/id={alice}?group={group}").data)
+        self.assertNotIn(b"Request payment", self.bob.get(f"/index.html/id={bob}?group={group}").data)
+        with patch("app.deliver") as deliver_push:
+            self.post(self.bob, requests_path, debtor_id=alice, amount=3000)
+            self.post(self.alice, requests_path, debtor_id=bob, amount=3100)
+            deliver_push.assert_not_called()
+            for _ in range(2):
+                self.post(self.alice, requests_path, debtor_id=bob, amount=3000)
+            self.assertEqual([(call.args[1], call.args[2]) for call in deliver_push.call_args_list], [(bob, "request")])
+            page = self.bob.get("/notifications").get_data(as_text=True)
+            self.assertEqual(page.count("alice requested 30.00 RON"), 1)
+            notice = re.search(r'action="(/notifications/\d+/open)"', page)[1]
+            opened = self.post(self.bob, notice)
+            self.assertIn(b"data-show-on-load", self.bob.get(opened.location).data)
+            self.assert_balance_card(self.bob, bob, group, "debt", "30.00 RON", "You owe")
+
+            for _ in range(2):
+                self.post(self.bob, base + "/payments", recipient_id=alice, paid_amount="10", payment_version=0)
+            self.post(self.alice, requests_path, debtor_id=bob, amount=3000)
+            self.assertEqual([(call.args[1], call.args[2]) for call in deliver_push.call_args_list],
+                             [(bob, "request"), (alice, "payment")])
+            self.assertEqual(self.alice.get("/notifications").data.count(b"bob recorded a payment of 10.00 RON"), 1)
+            self.assertNotIn(b"recorded a payment", self.bob.get("/notifications").data)
+
+    def test_push_opt_in_sends_encrypted_alert_and_expires_invalid_device(self):
+        alice, bob, group = self.group_with_bob()
+        self.post(self.alice, f"/groups/{group}/expenses", name="Dinner", payer_id=alice, amount="30",
+                  split_mode="exact", **{f"share_{bob}": "30"})
+        endpoint = "https://fcm.googleapis.com/fcm/send/test-only"
+        with app.test_client().get("/push-worker.js") as worker:
+            self.assertEqual(worker.status_code, 200)
+        self.assertEqual(app.test_client().get("/notifications/push/key").location, "/login")
+        key = self.bob.get("/notifications/push/key").get_json()["key"]
+        initialize_app()
+        self.assertEqual(self.bob.get("/notifications/push/key").get_json()["key"], key)
+        with closing(open_database(app.config["DATABASE"])) as connection:
+            public = application_server_key(connection)
+        options = dict(action="enable", endpoint=endpoint, p256dh=public, auth="A" * 22)
+        self.assertEqual(self.bob.post("/notifications/push", data=options).status_code, 400)
+        self.assertEqual(self.post(self.bob, "/notifications/push", **dict(options, endpoint="https://127.0.0.1/x"))
+                         .status_code, 400)
+        self.assertEqual(self.post(self.bob, "/notifications/push", **options).status_code, 204)
+
+        gone = Response()
+        gone.status_code = 410
+        gone._content = b""
+        with patch("requests.Session.post", return_value=gone) as transport:
+            self.post(self.alice, f"/groups/{group}/payment-requests", debtor_id=bob, amount=3000)
+        transport.assert_called_once()
+        args, kwargs = transport.call_args
+        self.assertEqual(args, (endpoint,))
+        self.assertFalse(kwargs["allow_redirects"])
+        self.assertEqual(kwargs["headers"]["content-encoding"], "aes128gcm")
+        self.assertNotIn(b"requested a payment", kwargs["data"])
+        self.assertIn(b'data-enabled="no"', self.bob.get("/notifications").data)
+        self.assertIn(b"alice requested 30.00 RON", self.bob.get("/notifications").data)
+        self.assertEqual(self.post(self.bob, "/notifications/push", **options).status_code, 204)
+        self.post(self.bob, "/logout")
+        with closing(open_database(app.config["DATABASE"])) as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM push_subscriptions").fetchone()[0], 0)
 
     def test_health_and_authentication(self):
         self.assertEqual(self.alice.get("/health").get_json(), {"status": "ok"})
@@ -215,6 +323,7 @@ class AppTests(unittest.TestCase):
                              ["Milk — bob: 2.01 RON", "Bread — alice: 3.99 RON", "Apples — bob: 0.99 RON"])
         page = self.bob.get(f"/index.html/id={bob}?group={group}").get_data(as_text=True)
         self.assertNotIn("Finish shopping", page)
+        self.assertEqual(self.bob.get("/notifications").data.count(b"alice added \xe2\x80\x9cGroceries"), 1)
 
     def test_shopping_mixed_item_splits(self):
         alice, bob, group = self.group_with_bob()
