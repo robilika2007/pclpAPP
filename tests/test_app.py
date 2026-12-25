@@ -64,6 +64,39 @@ class AppTests(unittest.TestCase):
         self.assertEqual(self.post(self.alice, "/login", username="alice", password="incorrect").status_code, 401)
         self.assertEqual(self.post(self.alice, "/login", username="alice", password="test-password-123").status_code, 302)
 
+    def test_dashboard_assets_are_served(self):
+        alice_id, _, group_id = self.group_with_bob()
+        page = self.alice.get(f"/index.html/id={alice_id}?group={group_id}")
+        self.assertEqual(page.status_code, 200)
+        assets = set(re.findall(r'(?:src|href)="(/static/[^"]+)"', page.get_data(as_text=True)))
+        self.assertTrue(any(url.endswith(".css") for url in assets))
+        self.assertTrue(any(url.endswith(".js") for url in assets))
+        for url in assets:
+            with self.subTest(asset=url), self.alice.get(url) as response:
+                self.assertEqual(response.status_code, 200)
+                self.assertNotEqual(response.mimetype, "text/html")
+                self.assertTrue(response.data.strip())
+
+    def test_reinitializing_database_preserves_group_expenses(self):
+        alice_id, bob_id, group_id = self.group_with_bob()
+        response = self.post(self.alice, f"/groups/{group_id}/expenses", name="Train tickets",
+                             payer_id=alice_id, amount="18.50", split_mode="equal")
+        self.assertEqual(response.status_code, 302)
+        initialize_app()
+        self.assert_balance_card(self.alice, alice_id, group_id, "owed", "9.25 RON", "You are owed")
+        self.assert_balance_card(self.bob, bob_id, group_id, "debt", "9.25 RON", "You owe")
+
+    def test_invalid_split_leaves_ledger_unchanged(self):
+        alice_id, bob_id, group_id = self.group_with_bob()
+        response = self.post(self.alice, f"/groups/{group_id}/expenses", name="Dinner",
+                             payer_id=alice_id, amount="30", split_mode="exact",
+                             **{f"share_{alice_id}": "10", f"share_{bob_id}": "15"})
+        self.assertEqual(response.status_code, 422)
+        with closing(open_database(app.config["DATABASE"])) as db:
+            for table in ("expenses", "expense_shares", "expense_submissions"):
+                with self.subTest(table=table):
+                    self.assertEqual(db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0], 0)
+
     def test_expense_and_repayment(self):
         alice_id = self.register(self.alice, "alice")
         bob_id = self.register(self.bob, "bob")
