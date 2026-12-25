@@ -18,6 +18,13 @@ from createDB import DATABASE_PATH, create_database, open_database
 
 
 REMEMBER_DURATION = timedelta(days=30)
+GROUP_THEMES = {
+    "blue": "Blue",
+    "teal": "Teal",
+    "violet": "Violet",
+    "rose": "Rose",
+    "amber": "Amber",
+}
 
 
 class DeviceSessionInterface(SecureCookieSessionInterface):
@@ -382,9 +389,13 @@ def create_group():
     if not 1 <= len(name) <= 80:
         flash("Enter a group name of up to 80 characters.")
         return redirect(url_for("dashboard", user_id=g.user["id"]))
+    theme = request.form.get("theme")
+    if theme not in GROUP_THEMES:
+        flash("Choose a colour theme for your group.")
+        return redirect(url_for("dashboard", user_id=g.user["id"], new_group=1))
     with db() as connection:
         group_id = connection.execute(
-            "INSERT INTO groups (name, owner_id) VALUES (?, ?)", (name, g.user["id"])
+            "INSERT INTO groups (name, owner_id, theme) VALUES (?, ?, ?)", (name, g.user["id"], theme)
         ).lastrowid
         connection.execute("INSERT INTO group_members(group_id, user_id) VALUES (?, ?)", (group_id, g.user["id"]))
     return group_redirect(group_id)
@@ -392,6 +403,21 @@ def create_group():
 
 def group_redirect(group_id):
     return redirect(url_for("dashboard", user_id=g.user["id"], group=group_id))
+
+
+@app.post("/groups/<int:group_id>/theme")
+def update_group_theme(group_id):
+    with db() as connection:
+        group = group_for_user(group_id)
+        if not group["can_manage"]:
+            abort(403)
+        theme = request.form.get("theme")
+        if theme not in GROUP_THEMES:
+            flash("Choose a colour theme from the list.")
+        else:
+            connection.execute("UPDATE groups SET theme = ? WHERE id = ?", (theme, group_id))
+            flash("Group colour theme updated.")
+    return redirect(url_for("dashboard", user_id=g.user["id"], group=group_id, edit_groups=1))
 
 
 @app.post("/groups/<int:group_id>/members")
@@ -495,7 +521,7 @@ def invited_group(token):
         group_id = invite_serializer().loads(token, max_age=7 * 24 * 3600)
     except BadSignature:
         abort(404)
-    group = db().execute("SELECT id, name FROM groups WHERE id = ? AND EXISTS (SELECT 1 FROM group_members WHERE group_id = groups.id AND role != 'left')", (group_id,)).fetchone()
+    group = db().execute("SELECT id, name, theme FROM groups WHERE id = ? AND EXISTS (SELECT 1 FROM group_members WHERE group_id = groups.id AND role != 'left')", (group_id,)).fetchone()
     if group is None:
         abort(404)
     return group
@@ -703,7 +729,7 @@ def add_shopping_item(group_id, list_id):
 
 @app.route("/groups/<int:group_id>/shopping/<int:list_id>/checkout", methods=["GET", "POST"])
 def shopping_checkout(group_id, list_id):
-    group_for_user(group_id)
+    group = group_for_user(group_id)
     with db() as connection:
         if not connection.in_transaction:
             connection.execute("BEGIN")
@@ -754,7 +780,7 @@ def shopping_checkout(group_id, list_id):
                 connection.execute("UPDATE shopping_lists SET expense_id = ? WHERE id = ?", (expense, list_id))
                 flash("Shopping expense saved.")
                 return group_redirect(group_id)
-        return render_template("shopping_checkout.html", shopping=shopping, items=items, members=members,
+        return render_template("shopping_checkout.html", group=group, shopping=shopping, items=items, members=members,
                                error=error), 422 if error else 200
 
 
@@ -921,7 +947,9 @@ def dashboard_page(user_id, group_id, expense_form=None, expense_error=None):
     if not db().in_transaction:
         db().execute("BEGIN")
     groups = db().execute(
-        """SELECT groups.id, groups.name, sort_order FROM groups
+        """SELECT groups.id, groups.name, groups.theme, sort_order,
+                  (owner_id = user_id OR role = 'admin') AS can_manage
+           FROM groups
            JOIN group_members ON group_members.group_id = groups.id
            WHERE group_members.user_id = ? AND role != 'left'
            ORDER BY sort_order IS NULL, sort_order, groups.id DESC""",
@@ -931,7 +959,7 @@ def dashboard_page(user_id, group_id, expense_form=None, expense_error=None):
     if group_id is None and groups:
         group_id = groups[0]["id"] if groups[0]["sort_order"] is not None else groups[-1]["id"]
     if group_id is None:
-        return render_template("dashboard.html", groups=groups)
+        return render_template("dashboard.html", groups=groups, group_themes=GROUP_THEMES)
 
     group = group_for_user(group_id)
     members = db().execute(
@@ -946,6 +974,7 @@ def dashboard_page(user_id, group_id, expense_form=None, expense_error=None):
     return render_template(
         "dashboard.html",
         groups=groups,
+        group_themes=GROUP_THEMES,
         shopping_lists=open_shopping_lists(group_id),
         group=group,
         members=[member for member in members if member["role"] != "left"],

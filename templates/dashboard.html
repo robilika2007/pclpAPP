@@ -1,34 +1,49 @@
 {% extends "base.html" %}
+{% from "group_theme_picker.html" import theme_picker %}
 {% block title %}{{ group.name if group else "Your groups" }} · Split Ledger{% endblock %}
 {% block main %}
+{% set editing_groups = request.args.get('edit_groups') == '1' %}
 <div class="workspace">
   <aside class="sidebar panel">
-    <details class="category"{% if group %} data-collapse="tablet"{% endif %} open><summary><h2>Your groups</h2></summary>
+    <details class="category"{% if group and not editing_groups and not request.args.get('new_group') %} data-collapse="tablet"{% endif %} open><summary><h2>Your groups</h2></summary>
     {% if groups %}
       <nav class="group-nav" aria-label="Your groups" data-paged-list="groups">
         {% for item in groups %}
-          <a href="{{ url_for('dashboard', user_id=g.user.id, group=item.id) }}"
+          <a href="{{ url_for('dashboard', user_id=g.user.id, group=item.id) }}" data-group-theme="{{ item.theme }}"
             {% if group and group.id == item.id %}aria-current="page"{% endif %}>
             <span class="group-mark" aria-hidden="true">{{ item.name[0] | upper }}</span>
             <span>{{ item.name }}</span>
           </a>
         {% endfor %}
       </nav>
-      <details class="group-action">
+      <details class="group-action" id="edit-groups"{% if editing_groups %} open{% endif %}>
         <summary>Edit groups</summary>
         <form id="group-order" method="post" action="{{ url_for('save_group_order', group=group.id) }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         </form>
         <ol id="group-editor">
           {% for item in groups %}
-            <li>
+            <li data-group-theme="{{ item.theme }}">
               <input type="hidden" form="group-order" name="group_id" value="{{ item.id }}">
               <div class="group-edit-row">
                 <span class="group-drag" data-drag aria-hidden="true">⠿</span>
+                <span class="group-mark" aria-hidden="true">{{ item.name[0] | upper }}</span>
                 <strong>{{ item.name }}</strong>
-                <button type="button" class="button secondary" data-move="up" aria-label="Move {{ item.name }} up">↑</button>
-                <button type="button" class="button secondary" data-move="down" aria-label="Move {{ item.name }} down">↓</button>
+                <div class="group-edit-order">
+                  <button type="button" class="button secondary" data-move="up" aria-label="Move {{ item.name }} up">↑</button>
+                  <button type="button" class="button secondary" data-move="down" aria-label="Move {{ item.name }} down">↓</button>
+                </div>
               </div>
+              {% if item.can_manage %}
+                <details class="group-action">
+                  <summary aria-label="Change theme for {{ item.name }}">Change theme</summary>
+                  <form method="post" action="{{ url_for('update_group_theme', group_id=item.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    {{ theme_picker(group_themes, item.theme) }}
+                    <button class="button primary wide" type="submit">Save theme</button>
+                  </form>
+                </details>
+              {% endif %}
               <details class="group-action">
                 <summary>Leave group</summary>
                 <form method="post" action="{{ url_for('leave_group', group_id=item.id) }}">
@@ -44,18 +59,19 @@
         <script defer src="{{ url_for('static', filename='group-order.js') }}"></script>
       </details>
     {% endif %}
-    <details class="group-action" {% if not groups %}open{% endif %}>
+    <details class="group-action" {% if not groups or request.args.get('new_group') %}open{% endif %}>
       <summary>New group</summary>
       <form method="post" action="{{ url_for('create_group') }}">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <label>Group name <input name="name" maxlength="80" required></label>
+        {{ theme_picker(group_themes) }}
         <button class="button primary wide" type="submit">Create group</button>
       </form>
     </details>
     </details>
   </aside>
 
-  <main class="dashboard">
+  <main class="dashboard"{% if group %} data-group-theme="{{ group.theme }}"{% endif %}>
     {% for message in get_flashed_messages() %}
       <p class="notice" role="status">{{ message }}</p>
     {% endfor %}

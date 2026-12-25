@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Group invitation · Split Ledger{% endblock %}
 {% block main %}
-<main class="single-panel">
+<main class="single-panel" data-group-theme="{{ group.theme }}">
   <section class="panel">
     {% if link %}
       <h1>Invite people to {{ group.name }}</h1>
