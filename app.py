@@ -466,20 +466,123 @@ def add_expense(group_id):
         ).fetchone():
             flash("This expense was already saved.")
             return group_redirect(group_id)
-        expense_id = connection.execute(
-            """INSERT INTO expenses (group_id, payer_id, amount, name, description, expense_date)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (group_id, payer_id, amount, name, description, today().isoformat()),
-        ).lastrowid
-        connection.executemany(
-            "INSERT INTO expense_shares VALUES (?, ?, ?)",
-            [(expense_id, user_id, share) for user_id, share in shares if share > 0],
-        )
+        expense_id = save_expense(connection, group_id, payer_id, amount, name, description, shares)
         connection.execute(
             "INSERT INTO expense_submissions VALUES (?, ?)", (submission_key, expense_id)
         )
     flash("Expense saved.")
     return group_redirect(group_id)
+
+
+def save_expense(connection, group_id, payer_id, amount, name, description, shares):
+    expense_id = connection.execute(
+        """INSERT INTO expenses (group_id, payer_id, amount, name, description, expense_date)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (group_id, payer_id, amount, name, description, today().isoformat()),
+    ).lastrowid
+    connection.executemany(
+        "INSERT INTO expense_shares VALUES (?, ?, ?)",
+        [(expense_id, user_id, share) for user_id, share in shares if share > 0],
+    )
+    return expense_id
+
+
+def open_shopping_lists(group_id):
+    rows = db().execute(
+        """SELECT l.id AS list_id, l.name AS list_name, i.id, i.name, i.requester_id
+           FROM shopping_lists l LEFT JOIN shopping_items i ON i.list_id = l.id
+           WHERE l.group_id = ? AND l.expense_id IS NULL ORDER BY l.id DESC, i.id""",
+        (group_id,),
+    )
+    lists = {}
+    for row in rows:
+        shopping = lists.setdefault(row["list_id"], {"id": row["list_id"], "name": row["list_name"], "items": []})
+        if row["id"] is not None:
+            shopping["items"].append(row)
+    return lists.values()
+
+
+@app.post("/groups/<int:group_id>/shopping")
+def create_shopping_list(group_id):
+    group_for_user(group_id)
+    name = request.form.get("name", "").strip()
+    if not 1 <= len(name) <= 100:
+        flash("Enter a list name of up to 100 characters.")
+    else:
+        with db() as connection:
+            connection.execute("INSERT INTO shopping_lists(group_id, name) VALUES (?, ?)", (group_id, name))
+    return group_redirect(group_id)
+
+
+def shopping_list_for_group(group_id, list_id):
+    if list_id > 2**63 - 1:
+        abort(404)
+    shopping = db().execute("SELECT * FROM shopping_lists WHERE group_id = ? AND id = ?", (group_id, list_id)).fetchone()
+    if shopping is None:
+        abort(404)
+    return shopping
+
+
+@app.post("/groups/<int:group_id>/shopping/<int:list_id>/items")
+def add_shopping_item(group_id, list_id):
+    group_for_user(group_id)
+    name = request.form.get("name", "").strip()
+    requester = request.form.get("requester_id", type=int)
+    with db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        shopping = shopping_list_for_group(group_id, list_id)
+        if shopping["expense_id"] is not None:
+            flash("This shopping list has already been checked out.")
+        elif requester not in {m["id"] for m in members_of(group_id)} or not 1 <= len(name) <= 100:
+            flash("Choose a group member and enter an item of up to 100 characters.")
+        else:
+            connection.execute("INSERT INTO shopping_items(list_id, requester_id, name) VALUES (?, ?, ?)",
+                               (list_id, requester, name))
+    return group_redirect(group_id)
+
+
+@app.route("/groups/<int:group_id>/shopping/<int:list_id>/checkout", methods=["GET", "POST"])
+def shopping_checkout(group_id, list_id):
+    group_for_user(group_id)
+    with db() as connection:
+        connection.execute("BEGIN IMMEDIATE" if request.method == "POST" else "BEGIN")
+        shopping = shopping_list_for_group(group_id, list_id)
+        if shopping["expense_id"] is not None:
+            flash("This shopping list has already been checked out.")
+            return group_redirect(group_id)
+        items = connection.execute(
+            """SELECT i.*, u.username FROM shopping_items i JOIN users u ON u.id = i.requester_id
+               WHERE i.list_id = ? ORDER BY i.id""", (list_id,)
+        ).fetchall()
+        if not items:
+            flash("Add an item before finishing shopping.")
+            return group_redirect(group_id)
+        members = members_of(group_id)
+        error = None
+        if request.method == "POST":
+            payer = request.form.get("payer_id", type=int)
+            shares = {}
+            lines = []
+            try:
+                if payer not in {member["id"] for member in members}:
+                    raise ValueError("Choose a payer from this group.")
+                for item in items:
+                    price = read_bani(request.form.get(f"price_{item['id']}", ""))
+                    if not price:
+                        raise ValueError("Enter a positive price for each item.")
+                    requester = item["requester_id"]
+                    shares[requester] = shares.get(requester, 0) + price
+                    lines.append(f"{item['name']} — {item['username']}: {format_ron(price)}")
+            except ValueError as exc:
+                error = str(exc)
+            else:
+                expense = save_expense(connection, group_id, payer, sum(shares.values()), shopping["name"],
+                                       "\n".join(lines), shares.items())
+                connection.execute("UPDATE shopping_lists SET expense_id = ? WHERE id = ?", (expense, list_id))
+                flash("Shopping expense saved.")
+                return group_redirect(group_id)
+        return render_template("shopping_checkout.html", shopping=shopping, items=items, members=members,
+                               error=error), 422 if error else 200
 
 
 def group_activity(group_id):
@@ -669,6 +772,7 @@ def dashboard_page(user_id, group_id, expense_form=None, expense_error=None):
     return render_template(
         "dashboard.html",
         groups=groups,
+        shopping_lists=open_shopping_lists(group_id),
         group=group,
         members=members,
         usernames={member["id"]: member["display_name"] or member["username"] for member in members},

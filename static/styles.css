@@ -428,3 +428,7 @@ input[aria-invalid="true"]:not([type="hidden"]) { border-color: #9a332b; }
 .category:not([open]) > summary { margin-bottom: 0; }
 .category.panel:not([open]) { padding-block: .4rem; }
 .overview-category > summary { padding-inline: .5rem; }
+
+.shopping-list, .shopping-checkout { padding: 1.25rem; }
+.shopping-checkout { max-width: 36rem; margin: 2rem auto; }
+.activity-detail > p { white-space: pre-line; }

@@ -86,6 +86,33 @@ class AppTests(unittest.TestCase):
         self.assert_balance_card(self.alice, alice_id, group_id, "owed", "9.25 RON", "You are owed")
         self.assert_balance_card(self.bob, bob_id, group_id, "debt", "9.25 RON", "You owe")
 
+    def test_shopping_checkout_is_itemized_atomic_and_not_repeatable(self):
+        alice, bob, group = self.group_with_bob()
+        lists = f"/groups/{group}/shopping"
+        self.post(self.bob, lists, name="Groceries")
+        for item, requester in [("Milk", bob), ("Bread", alice), ("Apples", bob)]:
+            self.post(self.alice, lists + "/1/items", name=item, requester_id=requester)
+        initialize_app()
+        page = self.bob.get(f"/index.html/id={bob}?group={group}").get_data(as_text=True)
+        self.assertLess(page.index("Groceries"), page.index("Group overview"))
+        self.assertIn("<li>Milk</li>", page)
+        checkout = lists + "/1/checkout"
+        self.assertIn("Milk — bob", self.alice.get(checkout).get_data(as_text=True))
+        prices = dict(payer_id=alice, price_1="2.01", price_2="3.99")
+        self.assertEqual(self.post(self.alice, checkout, **prices).status_code, 422)
+        prices["price_3"] = "0.99"
+        for _ in range(2):
+            self.assertEqual(self.post(self.alice, checkout, **prices).status_code, 302)
+        self.assert_balance_card(self.alice, alice, group, "owed", "3.00 RON", "You are owed")
+        with closing(open_database(app.config["DATABASE"])) as connection:
+            expenses = connection.execute("SELECT amount, description FROM expenses").fetchall()
+            self.assertEqual(len(expenses), 1)
+            self.assertEqual(expenses[0]["amount"], 699)
+            self.assertEqual(expenses[0]["description"].splitlines(),
+                             ["Milk — bob: 2.01 RON", "Bread — alice: 3.99 RON", "Apples — bob: 0.99 RON"])
+        page = self.bob.get(f"/index.html/id={bob}?group={group}").get_data(as_text=True)
+        self.assertNotIn("Finish shopping", page)
+
     def test_invalid_split_leaves_ledger_unchanged(self):
         alice_id, bob_id, group_id = self.group_with_bob()
         response = self.post(self.alice, f"/groups/{group_id}/expenses", name="Dinner",

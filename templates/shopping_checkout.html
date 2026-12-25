@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Finish shopping · Split Ledger{% endblock %}
+{% block main %}
+<main class="panel shopping-checkout">
+  <h1>Finish shopping</h1>
+  <h2>{{ shopping.name }}</h2>
+  <form method="post">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    {% if error %}<p class="notice" role="alert">{{ error }}</p>{% endif %}
+    <label>Paid by <select name="payer_id">
+      {% for member in members %}
+        <option value="{{ member.id }}" {% if member.id == request.form.get('payer_id', g.user.id)|int %}selected{% endif %}>{{ member.username }}</option>
+      {% endfor %}
+    </select></label>
+    {% for item in items %}
+      <label>{{ item.name }} — {{ item.username }} (RON)
+        <input name="price_{{ item.id }}" inputmode="decimal" required value="{{ request.form.get('price_' ~ item.id, '') }}">
+      </label>
+    {% endfor %}
+    <div class="page-actions">
+      <a class="button secondary" href="{{ url_for('dashboard', user_id=g.user.id, group=shopping.group_id) }}">Cancel</a>
+      <button class="button primary">Save expense</button>
+    </div>
+  </form>
+</main>
+{% endblock %}

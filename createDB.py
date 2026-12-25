@@ -66,6 +66,22 @@ CREATE TABLE IF NOT EXISTS expense_submissions (
     expense_id INTEGER NOT NULL REFERENCES expenses(id)
 );
 
+CREATE TABLE IF NOT EXISTS shopping_lists (
+    id INTEGER PRIMARY KEY,
+    group_id INTEGER NOT NULL REFERENCES groups(id),
+    name TEXT NOT NULL,
+    expense_id INTEGER UNIQUE REFERENCES expenses(id)
+);
+
+CREATE TABLE IF NOT EXISTS shopping_items (
+    id INTEGER PRIMARY KEY,
+    list_id INTEGER NOT NULL REFERENCES shopping_lists(id),
+    requester_id INTEGER NOT NULL REFERENCES users(id),
+    name TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS open_shopping_lists ON shopping_lists(group_id) WHERE expense_id IS NULL;
+CREATE INDEX IF NOT EXISTS shopping_items_by_list ON shopping_items(list_id);
+
 CREATE TABLE IF NOT EXISTS payments (
     id INTEGER PRIMARY KEY,
     group_id INTEGER NOT NULL,

@@ -48,10 +48,12 @@
           {% if group.owner_id == g.user.id %}
             <a class="button secondary" href="#add-member">Add member</a>
           {% endif %}
+          <button class="button secondary" type="button" data-open-dialog="new-shopping-list">Shopping list</button>
           <a class="button primary" href="#add-expense"><span aria-hidden="true">＋</span> Add expense</a>
         </div>
       </div>
 
+      {% include "shopping_lists.html" %}
       <details class="category overview-category" open>
         <summary><h2>Group overview</h2></summary>
       <section class="overview" aria-label="Group totals">
