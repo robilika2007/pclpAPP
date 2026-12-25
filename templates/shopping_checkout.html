@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Finish shopping · Split Ledger{% endblock %}
 {% block main %}
-<main class="panel shopping-checkout">
+<main class="panel shopping-checkout" data-group-theme="{{ group.theme }}">
   <h1>Finish shopping</h1>
   <h2>{{ shopping.name }}</h2>
   <form method="post">

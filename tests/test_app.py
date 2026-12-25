@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from app import app, initialize_app
-from createDB import open_database
+from createDB import create_database, open_database
 
 
 class AppTests(unittest.TestCase):
@@ -45,7 +45,7 @@ class AppTests(unittest.TestCase):
 
     def test_group_invite_survives_registration_and_requires_confirmation(self):
         self.register(self.alice, "alice")
-        created = self.post(self.alice, "/groups", name="Trip")
+        created = self.post(self.alice, "/groups", name="Trip", theme="blue")
         group_id = int(created.location.split("group=")[1])
         share_path = f"/groups/{group_id}/invite"
         share = self.alice.get(share_path).get_data(as_text=True)
@@ -80,7 +80,7 @@ class AppTests(unittest.TestCase):
 
     def test_group_order_is_personal_and_requires_current_memberships(self):
         alice, bob, trip = self.group_with_bob()
-        created = self.post(self.alice, "/groups", name="Weekend")
+        created = self.post(self.alice, "/groups", name="Weekend", theme="blue")
         weekend = int(created.location.split("group=")[1])
         self.post(self.alice, f"/groups/{weekend}/members", username="bob")
         self.post(self.alice, "/groups/order", group_id=[str(trip), str(weekend)])
@@ -94,7 +94,7 @@ class AppTests(unittest.TestCase):
     def group_with_bob(self):
         alice_id = self.register(self.alice, "alice")
         bob_id = self.register(self.bob, "bob")
-        response = self.post(self.alice, "/groups", name="Trip")
+        response = self.post(self.alice, "/groups", name="Trip", theme="blue")
         group_id = int(response.location.split("group=")[1])
         self.assertEqual(self.post(self.alice, f"/groups/{group_id}/members", username="bob").status_code, 302)
         return alice_id, bob_id, group_id
@@ -111,6 +111,61 @@ class AppTests(unittest.TestCase):
         self.alice.get("/login")
         self.assertEqual(self.post(self.alice, "/login", username="alice", password="incorrect").status_code, 401)
         self.assertEqual(self.post(self.alice, "/login", username="alice", password="test-password-123").status_code, 302)
+
+    def test_group_theme_requires_a_choice_and_only_managers_can_change_it(self):
+        self.register(self.alice, "alice")
+        bob = self.register(self.bob, "bob")
+        self.post(self.alice, "/groups", name="Missing theme")
+        self.post(self.alice, "/groups", name="Invalid theme", theme="invalid")
+        with closing(open_database(app.config["DATABASE"])) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM groups").fetchone()[0], 0)
+
+        created = self.post(self.alice, "/groups", name="Trip", theme="violet")
+        group = int(created.location.split("group=")[1])
+        other = self.post(self.alice, "/groups", name="Weekend", theme="teal").location
+        other_group = int(other.split("group=")[1])
+        theme_path = f"/groups/{group}/theme"
+        owner_page = self.alice.get(created.location).data
+        self.assertIn(b'<main class="dashboard" data-group-theme="violet">', owner_page)
+        editor = owner_page.split(b'<ol id="group-editor">', 1)[1].split(b"</ol>", 1)[0]
+        self.assertIn(b'<li data-group-theme="violet">', editor)
+        self.assertIn(b'<li data-group-theme="teal">', editor)
+        self.assertIn(b"Change theme for Trip", editor)
+        self.assertIn(b"Change theme for Weekend", editor)
+        self.assertEqual(self.post(self.bob, theme_path, theme="rose").status_code, 404)
+        self.post(self.alice, f"/groups/{group}/members", username="bob")
+        bob_page = f"/index.html/id={bob}?group={group}"
+        self.assertNotIn(b"Change theme for Trip", self.bob.get(bob_page).data)
+        self.assertEqual(self.post(self.bob, theme_path, theme="rose").status_code, 403)
+        self.assertEqual(self.bob.post(theme_path, data={"theme": "rose"}).status_code, 400)
+        self.post(self.alice, theme_path, theme="invalid")
+        self.assertIn(b'<main class="dashboard" data-group-theme="violet">', self.bob.get(bob_page).data)
+        self.post(self.alice, theme_path, theme="amber")
+        self.assertIn(b'<main class="dashboard" data-group-theme="amber">', self.bob.get(bob_page).data)
+        self.post(self.alice, f"/groups/{group}/members/{bob}/admin")
+        self.post(self.alice, f"/groups/{other_group}/members", username="bob")
+        bob_other_page = self.bob.get(f"/index.html/id={bob}?group={other_group}").data
+        self.assertIn(b"Change theme for Trip", bob_other_page)
+        self.assertNotIn(b"Change theme for Weekend", bob_other_page)
+        updated = self.post(self.bob, theme_path, theme="rose")
+        self.assertIn(b'id="edit-groups" open', self.bob.get(updated.location).data)
+        initialize_app()
+        self.assertIn(b'<main class="dashboard" data-group-theme="rose">', self.alice.get(created.location).data)
+        self.assertIn(b'<main class="dashboard" data-group-theme="teal">', self.alice.get(other).data)
+
+    def test_existing_groups_keep_the_blue_theme_after_migration(self):
+        legacy = Path(self.temp.name) / "legacy.db"
+        with closing(open_database(legacy)) as db:
+            db.executescript("""
+                CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT, password_hash TEXT);
+                CREATE TABLE groups (id INTEGER PRIMARY KEY, name TEXT, owner_id INTEGER REFERENCES users(id));
+                INSERT INTO users VALUES (1, 'alice', 'unused');
+                INSERT INTO groups VALUES (1, 'Legacy trip', 1);
+            """)
+        create_database(legacy)
+        with closing(open_database(legacy)) as db:
+            row = db.execute("SELECT name, owner_id, theme FROM groups WHERE id = 1").fetchone()
+            self.assertEqual(tuple(row), ("Legacy trip", 1, "blue"))
 
     def test_dashboard_assets_are_served(self):
         alice_id, _, group_id = self.group_with_bob()
@@ -199,7 +254,7 @@ class AppTests(unittest.TestCase):
     def test_expense_and_repayment(self):
         alice_id = self.register(self.alice, "alice")
         bob_id = self.register(self.bob, "bob")
-        self.assertEqual(self.post(self.alice, "/groups", name="Trip").status_code, 302)
+        self.assertEqual(self.post(self.alice, "/groups", name="Trip", theme="blue").status_code, 302)
         with closing(open_database(app.config["DATABASE"])) as db:
             group_id = db.execute("SELECT id FROM groups").fetchone()[0]
         self.assertEqual(self.bob.get(f"/index.html/id={bob_id}?group={group_id}").status_code, 404)
@@ -229,7 +284,7 @@ class AppTests(unittest.TestCase):
     def test_profile_and_payment_details(self):
         alice_id = self.register(self.alice, "alice")
         bob_id = self.register(self.bob, "bob")
-        self.assertEqual(self.post(self.alice, "/groups", name="Trip").status_code, 302)
+        self.assertEqual(self.post(self.alice, "/groups", name="Trip", theme="blue").status_code, 302)
         with closing(open_database(app.config["DATABASE"])) as db:
             group_id = db.execute("SELECT id FROM groups").fetchone()[0]
         self.assertEqual(self.post(self.alice, f"/groups/{group_id}/members", username="bob").status_code, 302)
@@ -354,7 +409,7 @@ class AppTests(unittest.TestCase):
             bob_page = self.bob.get(f"/index.html/id={bob_id}?group={group_id}").get_data(as_text=True)
             self.assertNotIn('href="#add-member"', bob_page)
             self.assertEqual(self.post(self.bob, f"/groups/{group_id}/members", username="alice").status_code, 403)
-            private_group = self.post(self.alice, "/groups", name="Private trip").location
+            private_group = self.post(self.alice, "/groups", name="Private trip", theme="blue").location
             isolated = self.alice.get(f"{private_group}&month=2025-01").get_data(as_text=True)
             self.assertNotIn("January dinner", isolated)
 

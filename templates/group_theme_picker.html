@@ -1,0 +1,12 @@
+{% macro theme_picker(themes, selected=none) %}
+  <fieldset class="theme-picker">
+    <legend>Colour theme</legend>
+    {% for theme, label in themes.items() %}
+      <label data-group-theme="{{ theme }}">
+        <input type="radio" name="theme" value="{{ theme }}" required{% if theme == selected %} checked{% endif %}>
+        <span class="theme-swatch" aria-hidden="true"></span>
+        {{ label }}
+      </label>
+    {% endfor %}
+  </fieldset>
+{% endmacro %}

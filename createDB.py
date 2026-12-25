@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS users (
 CREATE TABLE IF NOT EXISTS groups (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
-    owner_id INTEGER NOT NULL REFERENCES users(id)
+    owner_id INTEGER NOT NULL REFERENCES users(id),
+    theme TEXT NOT NULL DEFAULT 'blue'
 );
 
 CREATE TABLE IF NOT EXISTS group_members (
@@ -112,6 +113,10 @@ def create_database(path=DATABASE_PATH):
         connection.executescript(SCHEMA)
         # Keep databases created by older versions usable without a destructive
         # reset. SQLite does not support IF NOT EXISTS for ADD COLUMN.
+        connection.execute("BEGIN IMMEDIATE")
+        group_columns = {row[1] for row in connection.execute("PRAGMA table_info(groups)")}
+        if "theme" not in group_columns:
+            connection.execute("ALTER TABLE groups ADD COLUMN theme TEXT NOT NULL DEFAULT 'blue'")
         membership_columns = {row[1] for row in connection.execute("PRAGMA table_info(group_members)")}
         if "role" not in membership_columns:
             connection.execute("ALTER TABLE group_members ADD COLUMN role TEXT NOT NULL DEFAULT 'member'")
