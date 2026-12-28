@@ -277,7 +277,7 @@
           {% set other_transfers = transfers | rejectattr('0', 'equalto', g.user.id) | list %}
           <div data-paged-list="suggested repayments">
           {% for sender, recipient, amount in own_transfers + other_transfers %}
-            <div class="transfer{% if sender == g.user.id %} your-transfer{% endif %}">
+            <div class="transfer{% if sender == g.user.id or recipient == g.user.id %} your-transfer{% endif %}">
               <p><strong>{{ "You" if sender == g.user.id else usernames[sender] }}</strong>
                 {{ "pay" if sender == g.user.id else "pays" }}
                 <strong>{{ "you" if recipient == g.user.id else usernames[recipient] }}</strong>
@@ -318,11 +318,11 @@
                     {% endif %}
                   </div>
                 </dialog>
-              {% elif recipient == g.user.id and sender in former_members %}
+              {% elif recipient == g.user.id %}
                 <form class="repayment-form" method="post" action="{{ url_for('record_payment', group_id=group.id) }}">
                   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                  <input type="hidden" name="former_sender_id" value="{{ sender }}">
-                  <input type="hidden" name="payment_version" value="{{ former_payment_versions[sender] }}">
+                  <input type="hidden" name="sender_id" value="{{ sender }}">
+                  <input type="hidden" name="payment_version" value="{{ incoming_payment_versions[sender] }}">
                   <label>Amount received (RON)
                     <input type="number" name="paid_amount" min="0.01" step="0.01" inputmode="decimal"
                       max="{{ '%d.%02d' | format(amount // 100, amount % 100) }}"
@@ -330,14 +330,15 @@
                   </label>
                   <button class="button secondary" type="submit">Mark as received</button>
                 </form>
-              {% elif recipient == g.user.id %}
-                <form method="post" action="{{ url_for('request_payment', group_id=group.id) }}">
-                  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-                  <input type="hidden" name="debtor_id" value="{{ sender }}">
-                  <input type="hidden" name="amount" value="{{ amount }}">
-                  <button class="button secondary" type="submit"
-                    aria-label="Request {{ amount | ron }} from {{ usernames[sender] }}">Request payment</button>
-                </form>
+                {% if sender not in former_members %}
+                  <form method="post" action="{{ url_for('request_payment', group_id=group.id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <input type="hidden" name="debtor_id" value="{{ sender }}">
+                    <input type="hidden" name="amount" value="{{ amount }}">
+                    <button class="button secondary" type="submit"
+                      aria-label="Request {{ amount | ron }} from {{ usernames[sender] }}">Request payment</button>
+                  </form>
+                {% endif %}
               {% endif %}
             </div>
           {% else %}

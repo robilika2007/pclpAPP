@@ -28,7 +28,9 @@
       <div class="field-grid">
         {{ field("full_name", "Full name", autocomplete="name") }}
         {{ field("display_name", "Display name (optional)", placeholder=g.user.username) }}
-        {{ field("email", "Email", "email", "email") }}
+        <label for="profile-email">Email
+          <input id="profile-email" value="{{ g.user.email }}" placeholder="Not provided" readonly>
+        </label>
         {{ field("phone", "Phone", "tel", "tel", "+40 712 345 678") }}
       </div>
       <h2>Payment details</h2>
