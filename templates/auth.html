@@ -20,6 +20,13 @@
       <label>Username
         <input name="username" value="{{ username }}" autocomplete="username" maxlength="30" required>
       </label>
+      {% if signing_up %}
+        <label>Email
+          <input name="email" type="email" value="{{ email }}" autocomplete="email"
+            maxlength="{{ email_max }}" aria-describedby="email-hint" required>
+        </label>
+        <p class="field-help" id="email-hint">You can’t change this email after signing up. Group members who owe you can see it in Payment details.</p>
+      {% endif %}
       <label>Password
         <input name="password" type="password" maxlength="{{ password_max }}" required
           {% if signing_up %}minlength="{{ password_min }}" aria-describedby="password-hint"{% endif %}

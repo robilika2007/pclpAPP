@@ -31,7 +31,8 @@ class AppTests(unittest.TestCase):
 
     def register(self, client, username):
         self.assertEqual(client.get("/register").status_code, 200)
-        response = self.post(client, "/register", username=username, password="test-password-123")
+        response = self.post(client, "/register", username=username, email=f"{username}@example.com",
+                             password="test-password-123")
         self.assertEqual(response.status_code, 302)
         with client.session_transaction() as session:
             user_id = session["user_id"]
@@ -56,7 +57,8 @@ class AppTests(unittest.TestCase):
         path = re.search(r'value="http://localhost(/invite/[^"]+)"', share)[1]
         self.assertEqual(self.bob.get(path).location, "/login")
         self.bob.get("/register")
-        registered = self.post(self.bob, "/register", username="bob", password="test-password-123")
+        registered = self.post(self.bob, "/register", username="bob", email="bob@example.com",
+                               password="test-password-123")
         self.assertEqual(registered.location, path)
         self.assertIn(b"Join Trip?", self.bob.get(path).data)
         self.assertEqual(self.bob.get(share_path).status_code, 404)
@@ -271,6 +273,29 @@ class AppTests(unittest.TestCase):
         self.alice.get("/login")
         self.assertEqual(self.post(self.alice, "/login", username="alice", password="incorrect").status_code, 401)
         self.assertEqual(self.post(self.alice, "/login", username="alice", password="test-password-123").status_code, 302)
+
+    def test_registration_requires_email_and_profile_cannot_change_it(self):
+        registration = self.alice.get("/register").data
+        self.assertIn(b'name="email" type="email"', registration)
+        self.assertNotIn(b'name="email"', self.alice.get("/login").data)
+        credentials = dict(username="alice", password="test-password-123")
+        self.assertEqual(self.post(self.alice, "/register", **credentials).status_code, 422)
+        for invalid in ("alice..trip@-example.com", "a" * 64 + "@" + ("b" * 63 + ".") * 3 + "com"):
+            self.assertEqual(self.post(self.alice, "/register", email=invalid, **credentials).status_code, 422)
+        email = "alice+trip@example.com"
+        self.assertEqual(self.post(self.alice, "/register", email=f" {email} ", **credentials).status_code, 302)
+        self.assertEqual(self.alice.get("/profile").status_code, 200)
+        self.assertEqual(self.post(self.alice, "/profile", email="different@example.com",
+                                   display_name="Ally").status_code, 302)
+        profile = self.alice.get("/profile").get_data(as_text=True)
+        self.assertIn(f'value="{email}" placeholder="Not provided" readonly', profile)
+        with closing(open_database(app.config["DATABASE"])) as connection, connection:
+            saved = connection.execute("SELECT email, display_name FROM users WHERE username = 'alice'").fetchone()
+            self.assertEqual(tuple(saved), (email, "Ally"))
+            # Accounts from before email was required can still edit the rest of their profile.
+            connection.execute("UPDATE users SET email = '' WHERE username = 'alice'")
+        self.assertEqual(self.post(self.alice, "/profile", phone="0712345678").status_code, 302)
+        self.assertIn(b'value="" placeholder="Not provided" readonly', self.alice.get("/profile").data)
 
     def test_group_theme_requires_a_choice_and_only_managers_can_change_it(self):
         self.register(self.alice, "alice")
@@ -560,7 +585,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(self.post(self.alice, f"/groups/{group_id}/members", username="bob").status_code, 302)
         response = self.post(
             self.bob, "/profile", display_name="Bobby", full_name="Bob Șerban",
-            email="bob+trip@example.com", phone="+40 (712) 345-678", iban="ro49 aaaa 1b31 0075 9384 0000",
+            phone="+40 (712) 345-678", iban="ro49 aaaa 1b31 0075 9384 0000",
             revolut_username="@bobby",
         )
         self.assertEqual(response.status_code, 302)
@@ -572,6 +597,7 @@ class AppTests(unittest.TestCase):
         page = self.alice.get(dashboard).get_data(as_text=True)
         self.assertIn("Bobby", page)
         self.assertIn("Payment details", page)
+        self.assertIn("mailto:bob@example.com", page)
         self.assertIn("RO49AAAA1B31007593840000", page)
         self.assertIn("https://revolut.me/bobby", page)
         self.assertEqual(self.post(
@@ -587,9 +613,7 @@ class AppTests(unittest.TestCase):
 
     def test_invalid_profile_fields_do_not_update_profile(self):
         self.register(self.alice, "alice")
-        self.assertEqual(self.post(self.alice, "/profile", email="alice@example.com").status_code, 302)
         invalid = {
-            "email": "alice..trip@-example.com",
             "phone": "+40 CALL NOW",
             "full_name": "123",
             "display_name": "a" * 81,
@@ -621,6 +645,40 @@ class AppTests(unittest.TestCase):
             self.assertEqual([payment["amount"] for payment in payments], [2000])
         self.post(self.bob, path, recipient_id=alice_id, paid_amount="30", payment_version=payments[0]["id"])
         self.assert_balance_card(self.bob, bob_id, group_id, "settled", "0.00 RON", "Settled up")
+
+    def test_creditor_can_record_partial_and_full_repayments(self):
+        alice, bob, group = self.group_with_bob()
+        outsider = app.test_client()
+        charlie = self.register(outsider, "charlie")
+        base = f"/groups/{group}"
+        self.post(self.alice, base + "/expenses", name="Dinner", payer_id=alice, amount="30",
+                  split_mode="exact", **{f"share_{bob}": "30"})
+        page = self.alice.get(f"/index.html/id={alice}?group={group}").data
+        self.assertIn(b"Mark as received", page)
+        self.assertIn(b"Request payment", page)
+        self.assertNotIn(b"Mark as received", self.bob.get(f"/index.html/id={bob}?group={group}").data)
+        path = base + "/payments"
+        self.assertEqual(self.post(self.alice, path, sender_id=charlie, paid_amount="10",
+                                   payment_version=0).status_code, 404)
+        self.assertEqual(self.post(outsider, path, sender_id=bob, paid_amount="10",
+                                   payment_version=0).status_code, 404)
+        self.post(self.bob, path, sender_id=alice, paid_amount="10", payment_version=0)
+        self.post(self.alice, path, sender_id=bob, paid_amount="30.01", payment_version=0)
+        self.post(self.alice, path, sender_id=bob, paid_amount="10")
+        with patch("app.deliver") as deliver_push:
+            self.post(self.alice, path, sender_id=bob, paid_amount="10", payment_version=0)
+            self.post(self.bob, path, recipient_id=alice, paid_amount="10", payment_version=0)
+            self.post(self.alice, path, sender_id=bob, paid_amount="10", payment_version=0)
+            deliver_push.assert_called_once()
+            self.assertEqual(deliver_push.call_args.args[1:3], (bob, "payment"))
+        with closing(open_database(app.config["DATABASE"])) as connection:
+            payments = connection.execute("SELECT id, sender_id, recipient_id, amount FROM payments").fetchall()
+            self.assertEqual([tuple(row)[1:] for row in payments], [(bob, alice, 1000)])
+        self.assertIn(b"alice recorded receiving 10.00 RON from you", self.bob.get("/notifications").data)
+        self.assert_balance_card(self.alice, alice, group, "owed", "20.00 RON", "You are owed")
+        self.post(self.alice, path, sender_id=bob, paid_amount="20", payment_version=payments[0]["id"])
+        self.assert_balance_card(self.alice, alice, group, "settled", "0.00 RON", "Settled up")
+        self.assert_balance_card(self.bob, bob, group, "settled", "0.00 RON", "Settled up")
 
     def test_weighted_and_percentage_splits_allocate_every_ban(self):
         alice_id, bob_id, group_id = self.group_with_bob()

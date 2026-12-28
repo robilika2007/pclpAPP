@@ -22,6 +22,7 @@ from phone_push import DEVICE_COOKIE, application_server_key, deliver, valid_sub
 REMEMBER_DURATION = timedelta(days=30)
 INBOX_PAGE_SIZE = 30
 PAYMENT_REQUEST_INTERVAL = 3600
+EMAIL_MAX = 254
 GROUP_THEMES = {
     "blue": "Blue",
     "teal": "Teal",
@@ -200,9 +201,9 @@ def read_bani(value):
     return int(whole) * 100 + int(fraction.ljust(2, "0"))
 
 
-def auth_page(mode, username="", error=None, status=200):
+def auth_page(mode, username="", error=None, status=200, *, email=""):
     response = make_response(render_template(
-        "auth.html", mode=mode, username=username, error=error,
+        "auth.html", mode=mode, username=username, error=error, email=email, email_max=EMAIL_MAX,
         password_min=PASSWORD_MIN, password_max=PASSWORD_MAX,
     ), status)
     if status == 429:
@@ -233,22 +234,27 @@ def start_session(user_id):
 def register():
     if request.method == "POST":
         username = request.form.get("username", "").strip()
+        email = request.form.get("email", "").strip()
         password = request.form.get("password", "")
         if not re.fullmatch(r"[\w.-]{3,30}", username):
-            return auth_page("register", username, "Use 3–30 letters, numbers, underscores, dots, or hyphens.", 422)
+            return auth_page("register", username, "Use 3–30 letters, numbers, underscores, dots, or hyphens.",
+                             422, email=email[:EMAIL_MAX])
+        if not valid_email(email):
+            return auth_page("register", username, "Enter an email address like name@example.com.",
+                             422, email=email[:EMAIL_MAX])
         if not PASSWORD_MIN <= len(password) <= PASSWORD_MAX:
-            return auth_page("register", username, f"Use {PASSWORD_MIN}–{PASSWORD_MAX} characters.", 422)
+            return auth_page("register", username, f"Use {PASSWORD_MIN}–{PASSWORD_MAX} characters.", 422, email=email)
         if not reserve_auth_attempt(db(), [(f"register:{request.remote_addr}", 20)]):
-            return auth_page("register", username, "Too many attempts. Try again in a few minutes.", 429)
+            return auth_page("register", username, "Too many attempts. Try again in a few minutes.", 429, email=email)
         password_hash = hash_password(password)
         try:
             with db() as connection:
                 user_id = connection.execute(
-                    "INSERT INTO users (username, password_hash, display_name) VALUES (?, ?, ?)",
-                    (username, password_hash, username),
+                    "INSERT INTO users (username, password_hash, display_name, email) VALUES (?, ?, ?, ?)",
+                    (username, password_hash, username, email),
                 ).lastrowid
         except sqlite3.IntegrityError:
-            return auth_page("register", username, "That username is already taken.", 409)
+            return auth_page("register", username, "That username is already taken.", 409, email=email)
         return start_session(user_id)
     return auth_page("register")
 
@@ -288,7 +294,7 @@ def logout():
 
 
 PROFILE_FIELDS = (
-    "email", "phone", "full_name", "display_name", "iban", "revolut_username", "revolut_link",
+    "phone", "full_name", "display_name", "iban", "revolut_username", "revolut_link",
 )
 
 
@@ -297,7 +303,7 @@ def profile_values(source):
 
 
 PROFILE_LIMITS = {
-    "email": 254, "phone": 40, "full_name": 100, "display_name": 80,
+    "phone": 40, "full_name": 100, "display_name": 80,
     "iban": 50, "revolut_username": 60, "revolut_link": 500,
 }
 REVTAG_PATTERN = re.compile(r"@?[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -312,7 +318,9 @@ def revolut_payment_link(username, manual_link):
     return ""
 
 
-def valid_profile_email(email):
+def valid_email(email):
+    if len(email) > EMAIL_MAX:
+        return False
     local, _, domain = email.rpartition("@")
     atom = r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+"
     label = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
@@ -340,10 +348,6 @@ def validate_profile(values):
             errors[field] = f"Use no more than {limit} characters."
         elif not values[field].isprintable() and values[field]:
             errors[field] = "Remove line breaks or other non-printing characters."
-
-    email = values["email"]
-    if email and not valid_profile_email(email):
-        errors.setdefault("email", "Enter an email address like name@example.com.")
 
     phone = values["phone"]
     phone_digits = re.sub(r"[ ().-]", "", phone)
@@ -1133,15 +1137,23 @@ def record_payment(group_id):
     recipient = request.form.get("recipient_id", type=int)
     amount = request.form.get("amount", type=int)
     sender = g.user["id"]
-    received = "former_sender_id" in request.form
+    sender_field = "former_sender_id" if "former_sender_id" in request.form else "sender_id"
+    received = sender_field in request.form
+    notify_user = recipient
     if received:
-        sender = request.form.get("former_sender_id", type=int)
+        sender = request.form.get(sender_field, type=int)
         recipient = g.user["id"]
-        if not sqlite_id(sender) or not db().execute(
-            "SELECT 1 FROM group_members WHERE group_id = ? AND user_id = ? AND role IN ('left', 'removed')",
-            (group_id, sender),
-        ).fetchone():
+        if not sqlite_id(sender) or sender == recipient:
             abort(404)
+        membership = db().execute(
+            "SELECT role FROM group_members WHERE group_id = ? AND user_id = ?", (group_id, sender),
+        ).fetchone()
+        if membership is None:
+            abort(404)
+        former = membership["role"] in ("left", "removed")
+        if sender_field == "former_sender_id" and not former:
+            abort(404)
+        notify_user = None if former else sender
     partial_form = "paid_amount" in request.form
     if partial_form:
         try:
@@ -1170,14 +1182,15 @@ def record_payment(group_id):
                    VALUES (?, ?, ?, ?, ?)""",
                 (group_id, sender, recipient, amount, today().isoformat()),
             )
-            if not received:
-                notify(connection, group_id, (recipient,), "payment",
-                       f"{actor_name()} recorded a payment of {format_ron(amount)} to you.")
+            if notify_user is not None:
+                message = (f"{actor_name()} recorded receiving {format_ron(amount)} from you." if received
+                           else f"{actor_name()} recorded a payment of {format_ron(amount)} to you.")
+                notify(connection, group_id, (notify_user,), "payment", message)
             flash("Payment recorded.")
         else:
             flash("Payment not recorded. Check the current repayment amount and try again.")
-    if allowed and not received:
-        deliver(db(), recipient, "payment", app.logger)
+    if allowed and notify_user is not None:
+        deliver(db(), notify_user, "payment", app.logger)
     return group_redirect(group_id)
 
 
@@ -1339,6 +1352,7 @@ def dashboard_page(user_id, group_id, expense_form=None, expense_error=None):
     balances = calculate_balances(members, expenses, shares, payments)
     active_members = [member for member in members if member["role"] in ("member", "admin")]
     former_members = {member["id"] for member in members if member["role"] in ("left", "removed")}
+    transfers = suggested_transfers(balances)
     return render_template(
         "dashboard.html",
         groups=groups,
@@ -1354,10 +1368,10 @@ def dashboard_page(user_id, group_id, expense_form=None, expense_error=None):
         shares=shares,
         payments=payments,
         balances=balances,
-        transfers=suggested_transfers(balances),
+        transfers=transfers,
         payment_version=payment_version(payments, user_id),
-        former_payment_versions={member_id: payment_version(payments, member_id)
-                                 for member_id in former_members if balances[member_id] < 0},
+        incoming_payment_versions={sender: payment_version(payments, sender)
+                                   for sender, recipient, _ in transfers if recipient == user_id},
         calendar=expense_calendar(expenses, shares, user_id, request.args.get("month", ""), today()),
         expense_form=expense_form or {},
         expense_error=expense_error,
