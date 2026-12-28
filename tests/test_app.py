@@ -297,6 +297,88 @@ class AppTests(unittest.TestCase):
         self.assertEqual(self.post(self.alice, "/profile", phone="0712345678").status_code, 302)
         self.assertIn(b'value="" placeholder="Not provided" readonly', self.alice.get("/profile").data)
 
+    def test_password_reset_requires_a_matching_account_and_a_single_use_code(self):
+        user = self.register(self.alice, "alice")
+        recovery = app.test_client()
+        self.assertIn(b"Forgot password?", recovery.get("/login").data)
+        recovery.get("/forgot-password")
+        reset_form = dict(password="new-password-123", confirm_password="new-password-123")
+        with patch.dict(app.config, SMTP_USERNAME="sender@example.com", SMTP_PASSWORD="fixture"), \
+                patch("app.send_account_codes") as send:
+            no_match = self.post(recovery, "/forgot-password", username="alice", email="wrong@example.com")
+            self.assertEqual(no_match.location, "/account/verify")
+            self.assertIn(b"If the username and email match", recovery.get(no_match.location).data)
+            send.assert_not_called()
+            started = self.post(recovery, "/forgot-password", username="alice", email="ALICE@example.com")
+            self.assertEqual(started.location, no_match.location)
+            recipient, subject, code = send.call_args.args[2][0]
+            self.assertEqual((recipient, subject), ("alice@example.com", "Reset password"))
+            self.assertRegex(code, r"^[0-9]{8}$")
+        with closing(open_database(app.config["DATABASE"])) as connection:
+            stored = connection.execute("SELECT old_code FROM account_challenges WHERE user_id = ?", (user,)).fetchone()
+            self.assertEqual(len(stored["old_code"]), 32)
+        self.assertEqual(self.post(recovery, "/account/verify", old_code="wrong", **reset_form).status_code, 422)
+        with recovery.session_transaction() as browser_session:
+            before_reset = dict(browser_session)
+        self.assertEqual(self.post(recovery, "/account/verify", old_code=code, **reset_form).location, "/login")
+        self.assertEqual(self.alice.get("/profile").location, "/login")
+        with recovery.session_transaction() as browser_session:
+            browser_session.update(before_reset)
+        self.assertEqual(self.post(recovery, "/account/verify", old_code=code, **reset_form).status_code, 422)
+        recovery.get("/login")
+        self.assertEqual(self.post(recovery, "/login", username="alice", password="test-password-123").status_code, 401)
+        self.assertEqual(self.post(recovery, "/login", username="alice", password=reset_form["password"]).status_code, 302)
+
+    def test_email_change_verifies_both_addresses_and_password_change_uses_new_address(self):
+        self.register(self.alice, "alice")
+        credentials = dict(current_password="test-password-123")
+        path = "/profile/change/email"
+        with patch.dict(app.config, SMTP_USERNAME="sender@example.com", SMTP_PASSWORD="fixture"), \
+                patch("app.send_account_codes") as send:
+            self.assertEqual(self.post(self.alice, path, email="new@example.com",
+                                       current_password="incorrect").status_code, 422)
+            send.assert_not_called()
+            self.assertEqual(self.post(self.alice, path, email="new@example.com", **credentials).location,
+                             "/account/verify")
+            old_delivery, new_delivery = send.call_args.args[2]
+            self.assertEqual((old_delivery[0], new_delivery[0]), ("alice@example.com", "new@example.com"))
+            self.bob.get("/login")
+            self.assertEqual(self.post(self.bob, "/account/verify", old_code=old_delivery[2],
+                                       new_code=new_delivery[2]).location, "/login")
+            self.assertEqual(self.post(self.alice, "/account/verify", old_code=old_delivery[2]).status_code, 422)
+            self.assertEqual(self.post(self.alice, "/account/verify", old_code=old_delivery[2],
+                                       new_code=new_delivery[2]).location, "/login")
+            self.alice.get("/login")
+            response = self.post(self.alice, "/login", username="alice", password=credentials["current_password"])
+            self.alice.get(response.location)
+            self.assertIn(b'value="new@example.com"', self.alice.get("/profile").data)
+            self.assertEqual(self.post(self.alice, "/profile/change/password", **credentials).location,
+                             "/account/verify")
+            recipient, subject, code = send.call_args.args[2][0]
+            self.assertEqual((recipient, subject), ("new@example.com", "Change password"))
+            self.assertEqual(self.post(self.alice, "/account/verify", old_code=code, password="updated-password-123",
+                                       confirm_password="updated-password-123").location, "/login")
+
+    def test_account_codes_expire_and_stop_working_after_five_failures(self):
+        self.register(self.alice, "alice")
+        reset_form = dict(password="new-password-123", confirm_password="new-password-123")
+        recovery = app.test_client()
+        recovery.get("/forgot-password")
+        with patch.dict(app.config, SMTP_USERNAME="sender@example.com", SMTP_PASSWORD="fixture"), \
+                patch("app.send_account_codes") as send:
+            for expired in (True, False):
+                self.post(recovery, "/forgot-password", username="alice", email="alice@example.com")
+                code = send.call_args.args[2][0][2]
+                if expired:
+                    with closing(open_database(app.config["DATABASE"])) as connection, connection:
+                        connection.execute("UPDATE account_challenges SET expires_at = 0")
+                else:
+                    wrong = "00000000" if code != "00000000" else "11111111"
+                    for _ in range(5):
+                        self.assertEqual(self.post(recovery, "/account/verify", old_code=wrong,
+                                                   **reset_form).status_code, 422)
+                self.assertEqual(self.post(recovery, "/account/verify", old_code=code, **reset_form).status_code, 422)
+
     def test_group_theme_requires_a_choice_and_only_managers_can_change_it(self):
         self.register(self.alice, "alice")
         bob = self.register(self.bob, "bob")

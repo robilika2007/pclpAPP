@@ -37,6 +37,11 @@ an existing container; keep a copy of backups on another device/drive.
    Expected output: `{"status":"ok"}`. This HTTP endpoint is localhost only;
    production session cookies require HTTPS. This is not yet a public launch.
 
+To enable account verification emails, set `SMTP_USERNAME` and `SMTP_PASSWORD`
+in the server’s own `.env` using the Gmail address and a Google App Password.
+Apply the updated Compose file on the server; pulling an app image does not
+replace Compose configuration or copy credentials.
+
 ## HTTPS and public access
 
 Use a DNS hostname that points to your public IP (dynamic DNS if necessary).

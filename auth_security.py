@@ -1,4 +1,9 @@
+import hmac
+import secrets
+import smtplib
+import ssl
 import time
+from email.message import EmailMessage
 
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -7,6 +12,8 @@ PASSWORD_MIN = 12
 PASSWORD_MAX = 128
 PASSWORD_METHOD = "scrypt:32768:8:1"
 AUTH_WINDOW = 600
+ACCOUNT_CODE_LIFETIME = 600
+ACCOUNT_CODE_ATTEMPTS = 5
 
 # Give missing accounts the same password-check path as existing accounts.
 DUMMY_HASH = generate_password_hash("no-account", method=PASSWORD_METHOD)
@@ -21,6 +28,29 @@ def password_matches(user, password):
         return False
     valid = check_password_hash(user["password_hash"] if user else DUMMY_HASH, password)
     return user is not None and valid
+
+
+def new_account_code():
+    return f"{secrets.randbelow(10**8):08d}"
+
+
+def account_code_digest(key, challenge, field, code):
+    return hmac.digest(key.encode(), f"account:{challenge}:{field}:{code}".encode(), "sha256")
+
+
+def send_account_codes(username, password, deliveries):
+    with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=6, context=ssl.create_default_context()) as server:
+        server.login(username, password)
+        for recipient, action, code in deliveries:
+            message = EmailMessage()
+            message["From"] = username
+            message["To"] = recipient
+            message["Subject"] = f"Split Ledger: {action}"
+            message.set_content(
+                f"Your Split Ledger code is {code}. It expires in {ACCOUNT_CODE_LIFETIME // 60} minutes.\n\n"
+                "If you didn’t request this, you can ignore this email."
+            )
+            server.send_message(message)
 
 
 def reserve_auth_attempt(connection, buckets):

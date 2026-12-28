@@ -15,6 +15,7 @@
   <section class="auth-panel" aria-labelledby="auth-title">
     <h1 id="auth-title">{{ "Create an account" if signing_up else "Log in" }}</h1>
     {% if error %}<p class="notice error" role="alert">{{ error }}</p>{% endif %}
+    {% for message in get_flashed_messages() %}<p class="notice" role="status">{{ message }}</p>{% endfor %}
     <form method="post">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <label>Username
@@ -25,7 +26,7 @@
           <input name="email" type="email" value="{{ email }}" autocomplete="email"
             maxlength="{{ email_max }}" aria-describedby="email-hint" required>
         </label>
-        <p class="field-help" id="email-hint">You can’t change this email after signing up. Group members who owe you can see it in Payment details.</p>
+        <p class="field-help" id="email-hint">Used for account recovery. Group members who owe you can see it in Payment details.</p>
       {% endif %}
       <label>Password
         <input name="password" type="password" maxlength="{{ password_max }}" required
@@ -40,6 +41,7 @@
       {% if signing_up %}Already registered? <a href="{{ url_for('login') }}">Log in</a>
       {% else %}New here? <a href="{{ url_for('register') }}">Create an account</a>{% endif %}
     </p>
+    {% if not signing_up %}<p class="auth-switch"><a href="{{ url_for('forgot_password') }}">Forgot password?</a></p>{% endif %}
   </section>
 </main>
 {% endblock %}

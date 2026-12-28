@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY,
     username TEXT NOT NULL COLLATE NOCASE UNIQUE,
     password_hash TEXT NOT NULL,
+    session_version INTEGER NOT NULL DEFAULT 0,
     email TEXT NOT NULL DEFAULT '',
     phone TEXT NOT NULL DEFAULT '',
     full_name TEXT NOT NULL DEFAULT '',
@@ -29,6 +30,19 @@ CREATE TABLE IF NOT EXISTS users (
     revolut_username TEXT NOT NULL DEFAULT '',
     revolut_link TEXT NOT NULL DEFAULT ''
 );
+
+CREATE TABLE IF NOT EXISTS account_challenges (
+    token TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    session_version INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    old_code BLOB,
+    new_code BLOB,
+    new_email TEXT NOT NULL DEFAULT '',
+    expires_at INTEGER NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS account_challenges_expiry ON account_challenges(expires_at);
 
 CREATE TABLE IF NOT EXISTS groups (
     id INTEGER PRIMARY KEY,
@@ -161,6 +175,8 @@ def create_database(path=DATABASE_PATH):
         if "sort_order" not in membership_columns:
             connection.execute("ALTER TABLE group_members ADD COLUMN sort_order INTEGER")
         columns = {row[1] for row in connection.execute("PRAGMA table_info(users)")}
+        if "session_version" not in columns:
+            connection.execute("ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0")
         profile_columns = {
             "email": "TEXT NOT NULL DEFAULT ''",
             "phone": "TEXT NOT NULL DEFAULT ''",
