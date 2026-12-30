@@ -27,6 +27,12 @@ python3 -m venv .venv
 Open [http://127.0.0.1:5002](http://127.0.0.1:5002). The app creates its own
 `expenses_v1.db` on first launch without changing the prototype database.
 
+For account verification emails, set `SMTP_USERNAME` and `SMTP_PASSWORD` in the
+ignored `.env` file next to the app. Use a Gmail address and a
+[Google App Password](https://support.google.com/accounts/answer/185833), not
+the Google account’s normal password. Both local Python and Compose use these
+settings. Sign-in and registration still work without mail configured.
+
 ## Try it
 
 1. Register two accounts. Sign out between registrations, or use a private window for the second account.

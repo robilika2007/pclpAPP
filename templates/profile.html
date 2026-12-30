@@ -43,6 +43,11 @@
       <button class="button primary" type="submit">Save profile</button>
     </form>
   </section>
+  <section class="panel">
+    <h2>Account security</h2>
+    <a class="button secondary" href="{{ url_for('change_account', action='password') }}">Change password</a>
+    <a class="button secondary" href="{{ url_for('change_account', action='email') }}">{{ "Change email" if g.user.email else "Add email" }}</a>
+  </section>
   <section class="panel" id="install-panel">
     <h2>Home screen</h2>
     <button class="button secondary" type="button" id="install-app">Add to Home Screen</button>

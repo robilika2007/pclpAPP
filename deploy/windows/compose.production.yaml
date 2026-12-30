@@ -5,6 +5,8 @@ services:
     restart: unless-stopped
     environment:
       COOKIE_SECURE: "1"
+      SMTP_USERNAME: ${SMTP_USERNAME:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
     ports:
       - "127.0.0.1:8080:5002"
     volumes:

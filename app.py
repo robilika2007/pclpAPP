@@ -1,20 +1,27 @@
 import os
 import re
 import secrets
+import smtplib
 import sqlite3
 import time
 from collections import defaultdict
 from calendar import Calendar
 from datetime import date, datetime, timedelta
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from flask import Flask, abort, flash, g, make_response, redirect, render_template, request, send_from_directory, session, url_for
 
 from flask.sessions import SecureCookieSessionInterface
+from dotenv import dotenv_values
 import segno
 from itsdangerous import BadSignature, URLSafeTimedSerializer
 
-from auth_security import AUTH_WINDOW, PASSWORD_MAX, PASSWORD_MIN, hash_password, password_matches, reserve_auth_attempt
+from auth_security import (
+    ACCOUNT_CODE_ATTEMPTS, ACCOUNT_CODE_LIFETIME, AUTH_WINDOW, PASSWORD_MAX, PASSWORD_MIN,
+    account_code_digest, hash_password, new_account_code, password_matches, reserve_auth_attempt,
+    send_account_codes,
+)
 from createDB import DATABASE_PATH, create_database, open_database
 from phone_push import DEVICE_COOKIE, application_server_key, deliver, valid_subscription
 
@@ -23,6 +30,7 @@ REMEMBER_DURATION = timedelta(days=30)
 INBOX_PAGE_SIZE = 30
 PAYMENT_REQUEST_INTERVAL = 3600
 EMAIL_MAX = 254
+ACCOUNT_CHANGE_TITLES = {"reset": "Reset password", "password": "Change password", "email": "Change email"}
 GROUP_THEMES = {
     "blue": "Blue",
     "teal": "Teal",
@@ -71,6 +79,10 @@ app.config.update(
 
 def initialize_app():
     """Initialize SQLite and load the same signing key on every restart."""
+    if not app.testing:
+        settings = dotenv_values(Path(__file__).with_name(".env"), interpolate=False)
+        for name in ("SMTP_USERNAME", "SMTP_PASSWORD"):
+            app.config[name] = os.environ.get(name, settings.get(name))
     create_database(app.config["DATABASE"])
     if not os.environ.get("SECRET_KEY"):
         connection = open_database(app.config["DATABASE"])
@@ -119,17 +131,20 @@ def check_session():
         if not token or not secrets.compare_digest(token.encode(), submitted.encode()):
             abort(400, "Form expired. Reload the page and try again.")
 
-    if request.endpoint in {"health", "login", "register", "static", "push_worker", None}:
+    if request.endpoint in {"health", "login", "register", "forgot_password", "verify_account_change",
+                            "static", "push_worker", None}:
         return None
 
     user_id = session.get("user_id")
     if user_id is not None:
         g.user = db().execute(
-            "SELECT id, username, display_name, email, phone, full_name, iban, revolut_username, revolut_link "
+            "SELECT id, username, session_version, display_name, email, phone, full_name, "
+            "iban, revolut_username, revolut_link "
             "FROM users WHERE id = ?", (user_id,)
         ).fetchone()
-        if g.user is not None:
+        if g.user is not None and g.user["session_version"] == session.get("session_version", 0):
             return None
+        g.pop("user", None)
         session.clear()
     if request.endpoint == "join_invite" and request.method == "GET":
         token = request.view_args["token"]
@@ -211,7 +226,7 @@ def auth_page(mode, username="", error=None, status=200, *, email=""):
     return response
 
 
-def start_session(user_id):
+def start_session(user_id, session_version=0):
     pending_invite = session.get("pending_invite")
     pending_notifications = session.get("pending_notifications")
     if device := request.cookies.get(DEVICE_COOKIE):
@@ -223,6 +238,7 @@ def start_session(user_id):
     if request.form.get("remember_device") == "yes":
         session["remember_device"] = True
     session["user_id"] = user_id
+    session["session_version"] = session_version
     if pending_invite:
         return redirect(url_for("join_invite", token=pending_invite))
     if pending_notifications:
@@ -266,7 +282,8 @@ def login():
         password = request.form.get("password", "")
         user = None
         if 3 <= len(username) <= 30:
-            user = db().execute("SELECT id, password_hash FROM users WHERE username = ?", (username,)).fetchone()
+            user = db().execute("SELECT id, password_hash, session_version FROM users WHERE username = ?",
+                                (username,)).fetchone()
         username = username[:30]
         address = request.remote_addr
         buckets = [(f"login:source:{address}", 50)]
@@ -277,9 +294,178 @@ def login():
         if password_matches(user, password) and user is not None:
             with db() as connection:
                 connection.execute("DELETE FROM auth_limits WHERE key = ?", (buckets[-1][0],))
-            return start_session(user["id"])
+            return start_session(user["id"], user["session_version"])
         return auth_page("login", username, "Incorrect username or password.", 401)
     return auth_page("login")
+
+
+def account_change_page(action, *, verifying=False, error=None, status=200):
+    restart = url_for("forgot_password") if action == "reset" else url_for("change_account", action=action)
+    return render_template(
+        "account_change.html", action=action, title=ACCOUNT_CHANGE_TITLES[action], verifying=verifying,
+        restart=restart, error=error, old_code_required=session.get("account_old_code"),
+        email_max=EMAIL_MAX, password_min=PASSWORD_MIN, password_max=PASSWORD_MAX,
+    ), status
+
+
+def mail_configured():
+    return app.config.get("SMTP_USERNAME") and app.config.get("SMTP_PASSWORD")
+
+
+def issue_account_codes(user, action, new_email=""):
+    token = session["account_challenge"]
+    old_code = new_account_code() if user["email"] else None
+    new_code = new_account_code() if new_email else None
+    title = ACCOUNT_CHANGE_TITLES[action]
+    deliveries = []
+    if old_code:
+        deliveries.append((user["email"], title, old_code))
+    if new_code:
+        deliveries.append((new_email, "Verify your new email address", new_code))
+    old_digest = account_code_digest(app.secret_key, token, "old", old_code) if old_code else None
+    new_digest = account_code_digest(app.secret_key, token, "new", new_code) if new_code else None
+    now = int(time.time())
+    with db() as connection:
+        connection.execute("DELETE FROM account_challenges WHERE expires_at <= ?", (now,))
+        connection.execute(
+            """INSERT INTO account_challenges
+               (token, user_id, session_version, action, old_code, new_code, new_email, expires_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (token, user["id"], user["session_version"], action, old_digest, new_digest, new_email,
+             now + ACCOUNT_CODE_LIFETIME),
+        )
+    try:
+        send_account_codes(app.config["SMTP_USERNAME"], app.config["SMTP_PASSWORD"], deliveries)
+    except (OSError, smtplib.SMTPException, ValueError):
+        app.logger.warning("Could not send an account verification email.")
+        with db() as connection:
+            connection.execute("DELETE FROM account_challenges WHERE token = ?", (token,))
+        return False
+    return True
+
+
+@app.route("/forgot-password", methods=["GET", "POST"])
+def forgot_password():
+    if request.method == "GET":
+        return account_change_page("reset")
+    if not mail_configured():
+        return account_change_page("reset", error="Password reset email is currently unavailable.", status=503)
+    username = request.form.get("username", "").strip()
+    email = request.form.get("email", "").strip()
+    user = db().execute(
+        "SELECT id, email, session_version FROM users WHERE username = ? AND email = ? COLLATE NOCASE",
+        (username, email),
+    ).fetchone()
+    if not reserve_auth_attempt(db(), [(f"reset:source:{request.remote_addr}", 20)]):
+        return account_change_page("reset", error="Too many attempts. Try again in a few minutes.", status=429)
+    # The browser receives the same response even for a missing account or email.
+    session.update(account_challenge=secrets.token_urlsafe(32), account_action="reset", account_old_code=True)
+    if user is not None and valid_email(user["email"]):
+        if reserve_auth_attempt(db(), [(f"reset:account:{user['id']}", 3)]):
+            issue_account_codes(user, "reset")
+    return redirect(url_for("verify_account_change"))
+
+
+@app.route("/profile/change/<action>", methods=["GET", "POST"])
+def change_account(action):
+    if action not in {"password", "email"}:
+        abort(404)
+    if request.method == "GET":
+        return account_change_page(action)
+    if not mail_configured():
+        return account_change_page(action, error="Verification email is currently unavailable.", status=503)
+    user = db().execute(
+        "SELECT id, email, password_hash, session_version FROM users WHERE id = ?", (g.user["id"],),
+    ).fetchone()
+    if user["session_version"] != g.user["session_version"]:
+        return redirect(url_for("login"))
+    if user["email"] and not valid_email(user["email"]):
+        return account_change_page(action, error="The account’s current email address is invalid.", status=422)
+    new_email = request.form.get("email", "").strip() if action == "email" else ""
+    if action == "password" and not user["email"]:
+        return account_change_page(action, error="Add and verify an email address before changing your password.",
+                                   status=422)
+    if action == "email" and (not valid_email(new_email) or new_email.casefold() == user["email"].casefold()):
+        return account_change_page(action, error="Enter a valid address different from your current email.", status=422)
+    if not reserve_auth_attempt(db(), [(f"change:account:{user['id']}", 5)]):
+        return account_change_page(action, error="Too many attempts. Try again in a few minutes.", status=429)
+    if not password_matches(user, request.form.get("current_password", "")):
+        return account_change_page(action, error="The current password is incorrect.", status=422)
+    session.update(account_challenge=secrets.token_urlsafe(32), account_action=action,
+                   account_old_code=bool(user["email"]))
+    if not issue_account_codes(user, action, new_email):
+        return account_change_page(action, error="Could not send a verification email. Try again later.", status=503)
+    return redirect(url_for("verify_account_change"))
+
+
+def matching_account_codes(challenge):
+    for field in ("old_code", "new_code"):
+        expected = challenge[field]
+        if expected is not None:
+            code = request.form.get(field, "").strip()
+            if not re.fullmatch(r"[0-9]{8}", code):
+                return False
+            actual = account_code_digest(app.secret_key, challenge["token"], field.removesuffix("_code"), code)
+            if not secrets.compare_digest(expected, actual):
+                return False
+    return True
+
+
+@app.route("/account/verify", methods=["GET", "POST"])
+def verify_account_change():
+    token = session.get("account_challenge")
+    action = session.get("account_action")
+    if not token or action not in ACCOUNT_CHANGE_TITLES:
+        return redirect(url_for("login"))
+    if action != "reset" and not session.get("user_id"):
+        return redirect(url_for("login"))
+    if request.method == "GET":
+        return account_change_page(action, verifying=True)
+
+    password = request.form.get("password", "")
+    if action != "email":
+        if not PASSWORD_MIN <= len(password) <= PASSWORD_MAX:
+            return account_change_page(action, verifying=True, status=422,
+                                       error=f"Use {PASSWORD_MIN}–{PASSWORD_MAX} characters.")
+        if password != request.form.get("confirm_password"):
+            return account_change_page(action, verifying=True, error="Passwords do not match.", status=422)
+    with db() as connection:
+        connection.execute("BEGIN IMMEDIATE")
+        challenge = connection.execute(
+            """SELECT c.* FROM account_challenges c JOIN users u ON u.id = c.user_id
+               WHERE token = ? AND action = ? AND c.session_version = u.session_version
+                 AND expires_at > ? AND attempts < ?""",
+            (token, action, int(time.time()), ACCOUNT_CODE_ATTEMPTS),
+        ).fetchone()
+        if challenge and action != "reset":
+            if (challenge["user_id"] != session.get("user_id")
+                    or challenge["session_version"] != session.get("session_version", 0)):
+                challenge = None
+        if challenge:
+            connection.execute("UPDATE account_challenges SET attempts = attempts + 1 WHERE token = ?", (token,))
+            if matching_account_codes(challenge):
+                user_id = challenge["user_id"]
+                if action == "email":
+                    connection.execute("UPDATE users SET email = ?, session_version = session_version + 1 WHERE id = ?",
+                                       (challenge["new_email"], user_id))
+                else:
+                    connection.execute(
+                        "UPDATE users SET password_hash = ?, session_version = session_version + 1 WHERE id = ?",
+                        (hash_password(password), user_id),
+                    )
+                connection.execute("DELETE FROM account_challenges WHERE user_id = ?", (user_id,))
+                connection.execute("DELETE FROM push_subscriptions WHERE user_id = ?", (user_id,))
+            else:
+                challenge = None
+    if not challenge:
+        return account_change_page(action, verifying=True,
+                                   error="The code is incorrect or expired. Try again or request a new code.",
+                                   status=422)
+    session.clear()
+    flash("Email updated. Sign in again." if action == "email" else "Password updated. Sign in again.")
+    response = redirect(url_for("login"))
+    response.delete_cookie(DEVICE_COOKIE)
+    return response
 
 
 @app.post("/logout")
